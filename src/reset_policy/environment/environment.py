@@ -316,8 +316,8 @@ class ResetPolicyEnv(gym.Env):
             hardware_error=False,
         )
         reward = reward_info.total 
-        if distance_to_goal < self.goal_success_threshold:
-            reward += 1.0  # Bonus for reaching goal
+        # if distance_to_goal < self.goal_success_threshold:
+        #     reward += 1.0  # Bonus for reaching goal
         
         # Apply safety penalty
         safety_penalty = self._compute_safety_penalty(safety_info) + out_of_bound_penalty

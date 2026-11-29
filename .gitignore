@@ -16,3 +16,4 @@ experiments/videos/
 .idea/
 src/logs/videos_archive.zip
 749_data/
+exp_dist_logs/

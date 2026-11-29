@@ -82,8 +82,11 @@ class RewardFunction:
         Far away: reward approaches 0
         """
         distance = np.sqrt((cube_x - goal_x)**2 + (cube_y - goal_y)**2)
+        # success = distance < cfg.success_threshold
+        success = distance < 0.03
         # return 1.0 / (1.0 + self.distance_scale * distance)
-        return float(np.exp(-self.distance_scale * distance))
+        # return float(np.exp(-self.distance_scale * distance))
+        return (0.0 if success else -float(np.log1p(cfg.distance_scale * distance))), success
     
     def current_change_penalty(self, motor_currents: Sequence[float]) -> float:
         """
