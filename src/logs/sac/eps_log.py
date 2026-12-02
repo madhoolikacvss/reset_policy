@@ -5,7 +5,7 @@ out_dir = "/home/madhoolika/workspace/reset_policy/src/logs"
 os.makedirs(out_dir, exist_ok=True)
 
 # Load your CSV
-df = pd.read_csv("episodes.csv")
+df = pd.read_csv("sac_episodes.csv")
 
 # Preset goals
 goals = [
