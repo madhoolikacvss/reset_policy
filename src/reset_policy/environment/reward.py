@@ -1,8 +1,8 @@
 """
 Reward function for goal-conditioned reset policy.
 
-All reward components are in [0, 1] scale:
-- Distance: +1 at goal, decays to 0 far away (inverse of euclidean distance)
+Reward components:
+- Distance: 0 within 3 cm of the goal, increasingly negative farther away
 - Current change: 0 penalty for no change, up to -0.1 for max change
 - Hardware error: -1.0 (terminal, but still allowed as only negative)
 - Tension: 0 to -0.3 penalty for high tension
@@ -73,20 +73,11 @@ class RewardFunction:
     def distance_reward(self, cube_x: float, cube_y: float, 
                         goal_x: float, goal_y: float) -> float:
         """
-        Reward based on distance to goal: 0 to +1.
-        
-        Uses inverse of euclidean distance:
-        reward = 1 / (1 + distance_scale * distance)
-        
-        At goal (distance=0): reward = 1.0
-        Far away: reward approaches 0
+        Return a nonpositive distance reward, with zero inside the success radius.
         """
         distance = np.sqrt((cube_x - goal_x)**2 + (cube_y - goal_y)**2)
-        # success = distance < cfg.success_threshold
         success = distance < 0.03
-        # return 1.0 / (1.0 + self.distance_scale * distance)
-        # return float(np.exp(-self.distance_scale * distance))
-        return (0.0 if success else -float(np.log1p(cfg.distance_scale * distance))), success
+        return 0.0 if success else -float(np.log1p(self.distance_scale * distance))
     
     def current_change_penalty(self, motor_currents: Sequence[float]) -> float:
         """

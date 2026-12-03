@@ -134,7 +134,10 @@ def train(env, config=config):
     warmup_steps = 5000
     updates_per_step = 1
     log_every = 10
+    save_every = config.training.save_every
     render_every = config.training.render_every
+    if save_every <= 0:
+        raise ValueError("config.training.save_every must be a positive integer")
 
     # --- Video recorder (same as PPO) ---
     video_recorder = None

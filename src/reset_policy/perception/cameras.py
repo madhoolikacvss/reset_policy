@@ -11,9 +11,9 @@ import numpy as np
 
 @dataclasses.dataclass(frozen=True)
 class CameraConfig:
-    video_device: str = "310643060553" #"/dev/video4"
+    video_device: str = "243623021110" #"/dev/video4"
     external_serial: str = "144223023540"
-    # wrist_device: str = "/dev/video10"
+    wrist_serial: str = "223423020653"
     width: int = 1280
     height: int = 720
     fps: int = 15
@@ -98,7 +98,6 @@ class CameraPair:
         if external_path is None:
             raise CameraError("cant find external camera with given serial number")
         self._external = self._open(external_path)
-        # self._wrist = self._open(config.wrist_device)
         self._lock = threading.Lock()
         self._frames: dict[str, np.ndarray | None] = {
             "external": None,
