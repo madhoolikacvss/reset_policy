@@ -27,7 +27,9 @@ def guarded_filter(env, original):
         if env.safety_filter is None:
             raise RuntimeError('Safety filter is required')
         result = original(action)
-        if result['reason'] == 'no_filter' or not all(math.isfinite(float(v)) for v in result['action']):
+        safe_action = result['action']
+        if (result['reason'] == 'no_filter' or len(safe_action) != len(MOTORS)
+                or not all(math.isfinite(float(v)) and abs(float(v)) <= 1 for v in safe_action)):
             raise RuntimeError('Safety filter unavailable or returned invalid action')
         return result
     return apply

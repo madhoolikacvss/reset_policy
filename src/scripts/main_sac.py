@@ -4,6 +4,9 @@ Main entry point for SAC + HER training on the reset policy environment.
 
 import torch
 import argparse
+from contextlib import ExitStack
+import fcntl
+import termios
 import sys
 from pathlib import Path
 
@@ -13,7 +16,7 @@ sys.path.append(str(Path(__file__).resolve().parent.parent))
 torch.autograd.set_detect_anomaly(True)
 
 # Perception
-from reset_policy.perception.cameras import CameraPair
+from reset_policy.perception.cameras import CameraConfig, CameraPair
 from reset_policy.perception.april_tag.track_apriltag import AprilTagTracker
 from reset_policy.perception.cube_tracker import CubeTracker
 
@@ -22,7 +25,7 @@ from reset_policy.control.dynamixel_executor import DynamixelExecutor
 from reset_policy.control.safety_filter import SafetyFilter
 from dynamixel_sdk import (
     PortHandler, PacketHandler, GroupSyncWrite,
-    GroupSyncRead,
+    GroupSyncRead, COMM_SUCCESS,
 )
 
 # Environment
@@ -46,27 +49,32 @@ WORLD_TAG_ID = 0
 CUBE_TAG_ID = 1
 
 
-def create_dynamixel_bus():
+def create_dynamixel_bus(cleanup, *, strict=False):
     """Initialize Dynamixel communication."""
     port = PortHandler(config.dynamixel.port_name)
     packet = PacketHandler(config.dynamixel.protocol_version)
 
-    if not port.openPort():
-        raise RuntimeError("Cannot open Dynamixel port")
+    cleanup.callback(lambda: port.closePort() if port.is_open else None)
     if not port.setBaudRate(config.dynamixel.baudrate):
         raise RuntimeError("Cannot set baudrate")
 
+    fcntl.flock(port.ser.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if strict:
+        fcntl.ioctl(port.ser.fileno(), termios.TIOCEXCL)
+        port.ser.write_timeout = 0.25
     print("Dynamixel connected")
 
     for motor_id in config.motor.motor_ids:
         model, comm, error = packet.ping(port, motor_id)
+        if strict and (comm != COMM_SUCCESS or error):
+            raise RuntimeError(f"Failed to verify motor {motor_id}: comm={comm}, error={error}")
         print(
             f"Motor {motor_id}: {model}, "
             f"{packet.getTxRxResult(comm)}, "
             f"{packet.getRxPacketError(error)}"
         )
 
-    sync_write = GroupSyncWrite(port, packet, 116, 4)
+    sync_write = GroupSyncWrite(port, packet, config.dynamixel.addr_goal_position, 4)
 
     ADDR_PRESENT_POSITION      = config.dynamixel.addr_present_position
     ADDR_PRESENT_CURRENT       = config.dynamixel.addr_present_current
@@ -90,13 +98,21 @@ def create_dynamixel_bus():
 
     for sr in sync_reads.values():
         for motor_id in config.motor.motor_ids:
-            sr.addParam(motor_id)
+            if not sr.addParam(motor_id):
+                raise RuntimeError(f"Cannot add motor {motor_id} to group read")
 
     return port, packet, sync_write, sync_reads
 
 
-def create_environment():
-    """Create environment with all components."""
+def create_environment(*, env_class=ResetPolicyEnv, strict=False, before_write=None, output=None):
+    """Transfer ownership to the caller only after complete initialization."""
+    with ExitStack() as cleanup:
+        result = _create_environment(cleanup, env_class, strict, before_write, output)
+        cleanup.pop_all()
+        return result
+
+
+def _create_environment(cleanup, env_class, strict, before_write, output):
     x_min = config.environment.x_min
     x_max = config.environment.x_max
     y_min = config.environment.y_min
@@ -107,7 +123,8 @@ def create_environment():
     print(f"Cell size: {cell_size_m:.3f} m")
 
     print("Initializing camera...")
-    cameras = CameraPair()
+    cameras = CameraPair(CameraConfig(max_frame_age=1.0 if strict else None))
+    cleanup.callback(cameras.close)
 
     print("Initializing AprilTag tracker...")
     tag_tracker = AprilTagTracker(
@@ -119,7 +136,11 @@ def create_environment():
 
     cube_tracker = CubeTracker(camera=cameras, tracker=tag_tracker)
 
-    port, packet, sync_write, sync_reads = create_dynamixel_bus()
+    if strict:
+        if not cube_tracker.get_state().detected:
+            raise RuntimeError("Cube and board tags must be visible before motor initialization")
+        before_write()
+    port, packet, sync_write, sync_reads = create_dynamixel_bus(cleanup, strict=strict)
 
     executor = DynamixelExecutor(
         port_handler=port,
@@ -127,8 +148,10 @@ def create_environment():
         motor_ids=config.motor.motor_ids,
         group_sync_write=sync_write,
         group_sync_reads=sync_reads,
+        strict=strict,
+        before_write=before_write,
+        log_dir=output / "executor" if output else None,
     )
-    executor.initialize()
 
     grid = OccupancyGrid(
         x_min=x_min, x_max=x_max,
@@ -147,7 +170,7 @@ def create_environment():
 
     safety_filter = SafetyFilter(motor_ids=config.motor.motor_ids)
 
-    env = ResetPolicyEnv(
+    env = env_class(
         executor=executor,
         observation_builder=observation_builder,
         cube_tracker=cube_tracker,
@@ -155,11 +178,19 @@ def create_environment():
         reward_function=reward_function,
         safety_filter=safety_filter,
         render_mode="human",
+        render_dir=output / "renderings" if output else None,
+        strict_telemetry=strict,
         max_steps=config.environment.max_steps,
         high_current_threshold=config.environment.high_current_threshold,
         safety_penalty_weight=config.environment.safety_penalty_weight,
     )
 
+    cleanup.callback(env.renderer.close)
+    if strict:
+        executor.check_required_telemetry()
+        before_write()
+    cleanup.callback(executor.shutdown_once)
+    executor.initialize()
     return env, cameras, executor, port
 
 

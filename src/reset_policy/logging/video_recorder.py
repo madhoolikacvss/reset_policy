@@ -54,11 +54,13 @@ class EpisodeVideoRecorder:
         width: int = VIDEO_WIDTH,
         height: int = VIDEO_HEIGHT,
         fps: int = VIDEO_FPS,
+        *, required: bool = False,
     ):
         self.serial = serial
         self.width = width
         self.height = height
         self.fps = fps
+        self.required = required
 
         # Default save dir: logs/videos
         if save_dir is None:
@@ -73,6 +75,7 @@ class EpisodeVideoRecorder:
             width=width,
             height=height,
             fps=fps,
+            max_frame_age=1.5 if required else None,
         )
         self.camera = CameraPair(config=self.config)
 
@@ -85,6 +88,7 @@ class EpisodeVideoRecorder:
     def start_episode(self, episode_num: int):
         """Begin a new video file for the given episode."""
         self.close_writer()
+        self.last_write_time = 0.0
 
         output_path = self.save_dir / f"episode_{episode_num:04d}.mp4"
         self.writer = cv2.VideoWriter(
@@ -110,6 +114,8 @@ class EpisodeVideoRecorder:
         try:
             rgb_frame,_ = self.camera.read()
         except Exception as e:
+            if self.required:
+                raise
             print(f"[VIDEO] Frame read failed: {e}")
             return
 

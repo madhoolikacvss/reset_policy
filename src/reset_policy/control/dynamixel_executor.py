@@ -83,12 +83,16 @@ class DynamixelExecutor:
         motor_ids,
         group_sync_write,
         group_sync_reads=None,
+        *, strict=False, before_write=None, log_dir=None,
     ):
         self.port = port_handler
         self.packet = packet_handler
         self.motor_ids = list(motor_ids)
         self.group_sync_write = group_sync_write
         self.group_sync_reads = group_sync_reads or {}
+        self.strict = strict
+        self.before_write = before_write
+        self.log_dir = log_dir if log_dir is not None else config.training_log_dir
 
         # Position tracking
         self.targets = {}
@@ -104,15 +108,15 @@ class DynamixelExecutor:
         self.action_count = 0
 
         # Logging
-        self.diagnostic_log_file = config.training_log_dir / "motor_diagnostics.csv"
-        self.action_log_file = config.training_log_dir / "action_log.csv"
+        self.diagnostic_log_file = self.log_dir / "motor_diagnostics.csv"
+        self.action_log_file = self.log_dir / "action_log.csv"
         self._initialize_logs()
 
     # Logging initialization
     def _initialize_logs(self):
         """Initialize CSV log files."""
         try:
-            config.training_log_dir.mkdir(parents=True, exist_ok=True)
+            self.log_dir.mkdir(parents=True, exist_ok=True)
         except Exception as e:
             print(f"WARNING: Could not create log directory: {e}")
 
@@ -262,6 +266,8 @@ class DynamixelExecutor:
         Reboot a motor and re-initialize it.
         Always called on packet error (software or hardware).
         """
+        if self.strict:
+            return False
         print(f"  Attempting reboot of Motor {motor_id}...")
         dxl_comm_result = self.packet.reboot(self.port, motor_id)
 
@@ -414,8 +420,8 @@ class DynamixelExecutor:
         for motor_id in self.motor_ids:
             if not sr.isAvailable(motor_id, sr.start_address, size):
                 print(f"[SYNCREAD] {key}: motor {motor_id} not available")
-                print(f"[SYNCREAD] {key}: attempting reboot of motor {motor_id}")
-                self._try_reboot(motor_id)
+                if not self.strict:
+                    self._try_reboot(motor_id)
                 return None
 
             if size == 1:
@@ -440,6 +446,8 @@ class DynamixelExecutor:
     # High-level read operations
     def read_position(self, motor_id):
         """Read position for one motor with corruption check."""
+        if self.strict:
+            raise RuntimeError("Strict executor requires synchronized position reads")
         pos = self._read4_raw(motor_id, ADDR_PRESENT_POSITION)
 
         if pos is None:
@@ -564,6 +572,8 @@ class DynamixelExecutor:
                 print(f"ERROR: Failed to add motor {motor_id}")
                 return False
 
+        if self.before_write is not None:
+            self.before_write()
         result = self.group_sync_write.txPacket()
         self.group_sync_write.clearParam()
 
@@ -577,6 +587,9 @@ class DynamixelExecutor:
     def initialize(self):
         """Initialize all motors."""
         print("Initializing Dynamixels...")
+        if self.strict:
+            self._initialize_strict()
+            return
 
         for motor in self.motor_ids:
             self.write1(motor, ADDR_TORQUE_ENABLE, TORQUE_DISABLE)
@@ -593,6 +606,48 @@ class DynamixelExecutor:
 
         self.log_all_motor_diagnostics(reason="initialization")
         print("Initialization complete.")
+
+    def _initialize_strict(self):
+        # Seed the goal with the measured position before enabling torque.
+        for motor in self.motor_ids:
+            self.before_write()
+            self.write1(motor, ADDR_TORQUE_ENABLE, TORQUE_DISABLE)
+            self.before_write()
+            self.write1(motor, ADDR_OPERATING_MODE, EXTENDED_POSITION_MODE)
+        positions = self.read_positions()
+        if positions is None:
+            raise RuntimeError("Cannot read positions with torque disabled")
+        for motor, position in zip(self.motor_ids, positions):
+            self.before_write()
+            if not self._write_goal_position_direct(motor, position):
+                raise RuntimeError(f"Cannot align the initial target for motor {motor}")
+            self.initial_positions[motor] = position
+        telemetry = self.check_required_telemetry()
+        for motor, data in telemetry.items():
+            if data["temperature"] >= config.safety.temp_critical or data["voltage"] <= config.safety.critical_voltage:
+                raise RuntimeError(f"Motor {motor} reached a critical temperature or voltage threshold")
+        for motor in self.motor_ids:
+            self.before_write()
+            self.write1(motor, ADDR_TORQUE_ENABLE, TORQUE_ENABLE)
+        self.log_all_motor_diagnostics(reason="initialization")
+
+    def check_required_telemetry(self):
+        """Read the registers required for a safe hold or movement."""
+        telemetry = self._get_all_telemetry()
+        missing = self._missing_required_telemetry(telemetry)
+        if missing:
+            raise RuntimeError(f"Missing required motor telemetry: {missing}")
+        errors = {motor: data["hardware_status"] for motor, data in telemetry.items()
+                  if data["hardware_status"]}
+        if errors:
+            raise RuntimeError(f"Dynamixel hardware error: {errors}")
+        return telemetry
+
+    @staticmethod
+    def _missing_required_telemetry(telemetry):
+        required = ("position", "current", "voltage", "temperature", "hardware_status", "torque")
+        return [(motor, key) for motor, data in telemetry.items()
+                for key in required if data[key] is None or not np.isfinite(data[key])]
 
     # Execute RL action
     def execute(self, action):
@@ -626,7 +681,13 @@ class DynamixelExecutor:
         targets_before = {m: int(self.targets[m]) for m in self.motor_ids}
 
         # --- SYNC READ: get all positions once (replaces 4 individual reads) ---
-        current_positions = self.read_positions()
+        if self.strict:
+            telemetry = self.check_required_telemetry()
+            current_positions = [telemetry[m]["position"] for m in self.motor_ids]
+            if any(telemetry[m]["torque"] != TORQUE_ENABLE for m in self.motor_ids):
+                raise RuntimeError("Torque unexpectedly disabled before movement")
+        else:
+            current_positions = self.read_positions()
 
         # Convert action to encoder deltas with target gap reset
         encoder_deltas = {}
@@ -643,6 +704,8 @@ class DynamixelExecutor:
             current_pos = current_positions[i] if current_positions is not None else None
 
             if current_pos is not None:
+                if self.strict and abs(current_pos - self.initial_positions[motor]) > POSITION_CORRUPTION_THRESHOLD:
+                    raise RuntimeError(f"Invalid position for motor {motor}: {current_pos}")
                 current_target = self.targets.get(motor, current_pos)
                 gap = abs(current_target - current_pos)
 
@@ -700,7 +763,7 @@ class DynamixelExecutor:
         for motor in self.motor_ids:
             status = telemetry[motor]["hardware_status"]
             hardware_error_status[motor] = status
-            if status is not None and status & VALID_HW_ERROR_BITS:
+            if status is not None and status & (0xff if self.strict else VALID_HW_ERROR_BITS):
                 hardware_error_ids.append(motor)
 
         # Handle hardware errors
@@ -725,6 +788,12 @@ class DynamixelExecutor:
                 hardware_error_status=hardware_error_status,
                 error_message=message,
             )
+
+        if self.strict and (missing := self._missing_required_telemetry(telemetry)):
+            message = f"Missing required telemetry after movement: {missing}"
+            self._log_action(action, encoder_deltas, targets_before, targets_after, telemetry,
+                             success=False, error_message=message)
+            return ExecutionResult(success=False, error_message=message)
 
         # Success
         self._log_action(
@@ -902,12 +971,18 @@ class DynamixelExecutor:
             print(f"WARNING: failed to write action log: {e}")
 
     # Shutdown
+    def shutdown_once(self):
+        if not getattr(self, '_shutdown_done', False):
+            self._shutdown_done = True
+            self.shutdown()
+
     def shutdown(self):
         """Shutdown all motors safely using sync write."""
         print("\n========== EXECUTOR SHUTDOWN ==========")
 
-        print("Waiting for in-progress commands to complete...")
-        time.sleep(2.0)
+        if not self.strict:
+            print("Waiting for in-progress commands to complete...")
+            time.sleep(2.0)
 
         try:
             port_available = self.port.is_open if self.port else False
@@ -915,10 +990,13 @@ class DynamixelExecutor:
             port_available = False
 
         if not port_available:
+            if self.strict:
+                raise RuntimeError("Port unavailable, torque disable unconfirmed")
             print("Port not available - cannot disable torque")
             return
 
-        print("Disabling all motors via sync write...")
+        print("Disabling torque on each motor...")
+        confirmed = set()
         try:
             for motor in self.motor_ids:
                 for attempt in range(3):
@@ -931,6 +1009,7 @@ class DynamixelExecutor:
                         )
 
                         if comm == COMM_SUCCESS and error == 0:
+                            confirmed.add(motor)
                             print(f"  Motor {motor}: torque disabled")
                             break
                         else:
@@ -955,4 +1034,6 @@ class DynamixelExecutor:
         except Exception as e:
             print(f"Port close error: {e}")
 
+        if self.strict and confirmed != set(self.motor_ids):
+            raise RuntimeError(f"Torque disable unconfirmed for {set(self.motor_ids) - confirmed}")
         print("========== SHUTDOWN COMPLETE ==========\n")

@@ -59,6 +59,7 @@ class ResetPolicyEnv(gym.Env):
         self.safety_filter = safety_filter
         
         # Configuration
+        self.strict_telemetry = kwargs.get('strict_telemetry', False)
         self.max_steps = kwargs.get('max_steps', config.environment.max_steps)
         self.action_duration = kwargs.get('action_duration', config.dynamixel.action_duration)
         self.safety_penalty_weight = kwargs.get('safety_penalty_weight', config.environment.safety_penalty_weight)
@@ -82,6 +83,7 @@ class ResetPolicyEnv(gym.Env):
             board_width_cm=(self.grid.y_max - self.grid.y_min) * 100,
             board_height_cm=(self.grid.x_max - self.grid.x_min) * 100,
             cell_size_cm=self.grid.cell_size * 100,
+            save_dir=kwargs.get("render_dir"),
         )
         
         # State tracking
@@ -156,6 +158,8 @@ class ResetPolicyEnv(gym.Env):
         result = None
         for obs_attempt in range(5):
             result = self.obs_builder.get_observation_result()
+            if self.strict_telemetry and (result.hardware_error or result.observation is None):
+                raise RuntimeError(f"Required reset observation unavailable: {result.error_message}")
             if result.observation is not None:
                 break
             print(f"[RESET] Observation attempt {obs_attempt+1}/5 failed: "
@@ -182,6 +186,8 @@ class ResetPolicyEnv(gym.Env):
             self.needs_reposition = False
             self._sync_targets_with_actual_positions()
             if not success:
+                if self.strict_telemetry:
+                    raise RuntimeError("Safety repositioning failed")
                 print("WARNING: Repositioning failed - cube may still be out of bounds")
         
         # Sample new goal
@@ -217,6 +223,8 @@ class ResetPolicyEnv(gym.Env):
                     f"Motor IDs: {result.hardware_error_ids}"
                 )
             
+            if self.strict_telemetry and (result.hardware_error or result.observation is None):
+                raise RuntimeError(f"Required reset observation unavailable: {result.error_message}")
             if result.observation is not None:
                 break
             print(f"[RESET] Observation attempt {obs_attempt+1}/5 failed: "
@@ -250,7 +258,7 @@ class ResetPolicyEnv(gym.Env):
         
         if execution_result.hardware_error:
             return self._handle_hardware_error(
-                execution_result, safety_info, "action_execution", executed_action
+                execution_result, safety_info, "action_execution"
             )
         
         if not execution_result.success:
@@ -267,7 +275,7 @@ class ResetPolicyEnv(gym.Env):
         
         if observation_result.hardware_error:
             return self._handle_hardware_error(
-                observation_result, safety_info, "observation", executed_action
+                observation_result, safety_info, "observation"
             )
         
         if observation_result.observation is None:
@@ -483,6 +491,12 @@ class ResetPolicyEnv(gym.Env):
         voltages = self.executor.read_voltages()
         temperatures = self.executor.read_temperatures()
         initial_positions = self.obs_builder.initial_motor_positions
+
+        if self.strict_telemetry:
+            for name, values in (("position", positions), ("current", currents), ("voltage", voltages),
+                                 ("temperature", temperatures), ("initial position", initial_positions)):
+                if values is None or len(values) != 4 or not np.isfinite(np.asarray(values, dtype=float)).all():
+                    raise RuntimeError(f"Missing or invalid {name} for safety filtering")
         
         if positions is None or currents is None or initial_positions is None:
             print("WARNING: Missing motor state, skipping safety filter")
@@ -926,15 +940,14 @@ class ResetPolicyEnv(gym.Env):
     
     def close(self):
         """Close environment and cleanup."""
-        if hasattr(self, 'executor') and self.executor is not None:
-            try:
-                if not hasattr(self.executor, '_shutdown_done'):
-                    self.executor.shutdown()
-                    self.executor._shutdown_done = True
-            except Exception as e:
-                print(f"Executor shutdown error: {e}")
-        
-        if self.renderer is not None:
-            self.renderer.close()
-        
-        print("Environment closed")
+        try:
+            if self.executor is not None and not getattr(self.executor, '_shutdown_done', False):
+                self.executor._shutdown_done = True
+                self.executor.shutdown()
+        except Exception as exc:
+            if self.strict_telemetry:
+                raise
+            print(f"Executor shutdown error: {exc}")
+        finally:
+            if self.renderer is not None:
+                self.renderer.close()

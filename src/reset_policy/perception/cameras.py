@@ -17,6 +17,7 @@ class CameraConfig:
     width: int = 1280
     height: int = 720
     fps: int = 15
+    max_frame_age: float | None = None
 
 
 class CameraError(RuntimeError):
@@ -104,6 +105,7 @@ class CameraPair:
             "external": None,
             # "wrist": None,
         }
+        self._frame_time = {}
         self._running = True
         self._threads = [
             threading.Thread(
@@ -117,8 +119,12 @@ class CameraPair:
             #     daemon=True,
             # ),
         ]
-        for thread in self._threads:
-            thread.start()
+        try:
+            for thread in self._threads:
+                thread.start()
+        except BaseException:
+            self.close()
+            raise
 
     def _open(self, device: str) -> cv2.VideoCapture:
         capture = cv2.VideoCapture(device, cv2.CAP_V4L2)
@@ -144,6 +150,7 @@ class CameraPair:
             rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
             with self._lock:
                 self._frames[key] = rgb
+                self._frame_time[key] = time.monotonic()
 
     def read(self, timeout: float = 5.0) -> np.ndarray:
         """
@@ -156,6 +163,9 @@ class CameraPair:
             time.sleep(0.2)
             with self._lock:
                 external = self._frames["external"]
+                age = time.monotonic() - self._frame_time.get("external", 0)
+                if self._config.max_frame_age is not None and age > self._config.max_frame_age:
+                    external = None
                 # wrist = self._frames["wrist"]
             if external is not None:
                 # Original dual-camera return:
@@ -169,7 +179,8 @@ class CameraPair:
     def close(self) -> None:
         self._running = False
         for thread in self._threads:
-            thread.join(timeout=1.0)
+            if thread.ident is not None:
+                thread.join(timeout=1.0)
         self._external.release()
         # self._wrist.release()
 
