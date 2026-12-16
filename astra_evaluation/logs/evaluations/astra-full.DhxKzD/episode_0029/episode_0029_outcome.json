@@ -1,0 +1,52 @@
+{
+  "episode": 29,
+  "counts_toward_schedule": true,
+  "goal_index": 1,
+  "goal": [
+    -0.296,
+    -0.366
+  ],
+  "goal_x": -0.296,
+  "goal_y": -0.366,
+  "source_run": "/tmp/astra-full.xliHHz/run",
+  "initial_cube_x": -0.15509941380644343,
+  "initial_cube_y": -0.5162396702261216,
+  "initial_distance_to_goal": 0.20597313829560793,
+  "final_cube_x": -0.15018803067755726,
+  "final_cube_y": -0.5172290137976605,
+  "final_distance_to_goal": 0.21007461772404104,
+  "steps_attempted": 3,
+  "steps": 3,
+  "steps_with_reward": 3,
+  "total_reward": -3.6685274839401245,
+  "mean_step_reward": -1.2228424946467082,
+  "decision_latency_sum_s": 6.437934810295701,
+  "mean_decision_latency_s": 2.145978270098567,
+  "goal_reached": false,
+  "terminated": false,
+  "truncated": false,
+  "termination_reason": "Failed to read motor positions",
+  "aborted": true,
+  "safety_interventions": 3,
+  "safety_interventions_by_reason": {
+    "tension_too_low": 3
+  },
+  "safety_penalty_by_reason": {
+    "tension_too_low": -0.24000001698732376
+  },
+  "safety_penalty_sum": -0.24000001698732376,
+  "distance_reward_sum": -3.4278988066359775,
+  "current_change_penalty_sum": -0.000628571433480829,
+  "hardware_error_penalty_sum": 0.0,
+  "tension_penalty_sum": 0.0,
+  "safety_filtering_penalty_sum": -0.24000001698732376,
+  "out_of_bounds_penalty_sum": 0.0,
+  "max_current": 21.0,
+  "min_voltage_v": 5.099999904632568,
+  "max_temperature_c": 27.0,
+  "hardware_error": false,
+  "hardware_error_ids": [],
+  "hardware_fault": true,
+  "hardware_fault_motor_ids": [],
+  "wall_time_s": 43.35409013694152
+}

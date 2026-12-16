@@ -1,0 +1,3 @@
+record,episode,attempt,goal,goal_reached,hardware_fault,termination_reason,steps,total_reward,final_distance_to_goal_m,wall_time_s,safety_interventions,recorded_episode,source_segment
+episode_0048,48,49,1,True,False,goal_reached,32,-16.911321227569715,0.004874975769503849,212.5304611781612,5,48,astra-full.nfxuX6
+episode_0049,49,50,2,False,True,Failed to read motor positions,250,-94.89690474229864,0.013241031066473462,1032.2521195211448,220,49,astra-full.nfxuX6

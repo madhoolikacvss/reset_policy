@@ -1,0 +1,51 @@
+{
+  "episode": 13,
+  "goal_index": 2,
+  "goal": [
+    -0.225,
+    -0.427
+  ],
+  "goal_x": -0.225,
+  "goal_y": -0.427,
+  "source_run": "/tmp/astra-full.Rc8oFu/run",
+  "initial_cube_x": -0.29876887990753864,
+  "initial_cube_y": -0.37068188290161613,
+  "initial_distance_to_goal": 0.0928093635164046,
+  "final_cube_x": -0.22614505289257014,
+  "final_cube_y": -0.42693060229647456,
+  "final_distance_to_goal": 0.0011471539426065884,
+  "steps_attempted": 13,
+  "steps": 13,
+  "steps_with_reward": 13,
+  "total_reward": -3.134234936325811,
+  "mean_step_reward": -0.24109499510198545,
+  "decision_latency_sum_s": 34.937649328261614,
+  "mean_decision_latency_s": 2.687511486789355,
+  "goal_reached": true,
+  "terminated": true,
+  "truncated": false,
+  "termination_reason": "goal_reached",
+  "aborted": false,
+  "safety_interventions": 3,
+  "safety_interventions_by_reason": {
+    "tension_too_low": 3
+  },
+  "safety_penalty_by_reason": {
+    "tension_too_low": -0.10800000838935375
+  },
+  "safety_penalty_sum": -0.10800000838935375,
+  "distance_reward_sum": -2.9925777618635836,
+  "current_change_penalty_sum": -0.03365714300889522,
+  "hardware_error_penalty_sum": 0.0,
+  "tension_penalty_sum": 0.0,
+  "safety_filtering_penalty_sum": -0.10800000838935375,
+  "out_of_bounds_penalty_sum": 0.0,
+  "max_current": 299.0,
+  "min_voltage_v": 4.099999904632568,
+  "max_temperature_c": 29.0,
+  "hardware_error": false,
+  "hardware_error_ids": [],
+  "hardware_fault": false,
+  "hardware_fault_motor_ids": [],
+  "wall_time_s": 98.16471774084494
+}

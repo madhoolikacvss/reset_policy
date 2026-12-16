@@ -1,0 +1,16 @@
+{
+  "episode": 1,
+  "goal_index": 0,
+  "goal": [
+    -0.119,
+    -0.528
+  ],
+  "steps_attempted": 38,
+  "total_reward": -18.825384278097005,
+  "goal_reached": true,
+  "final_distance_to_goal": 0.0016144208588243678,
+  "termination_reason": "goal_reached",
+  "aborted": false,
+  "safety_interventions": 19,
+  "wall_time_s": 190.8373555180151
+}

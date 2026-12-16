@@ -1,0 +1,16 @@
+{
+  "episode": 5,
+  "goal_index": 4,
+  "goal": [
+    -0.142,
+    -0.347
+  ],
+  "steps_attempted": 33,
+  "total_reward": -35.163351484763666,
+  "goal_reached": false,
+  "final_distance_to_goal": 0.0921778656150561,
+  "termination_reason": "Motor 18 reached a critical temperature or voltage threshold",
+  "aborted": true,
+  "safety_interventions": 20,
+  "wall_time_s": 162.83182924590074
+}

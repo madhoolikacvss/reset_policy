@@ -1,0 +1,53 @@
+{
+  "episode": 10,
+  "goal_index": 4,
+  "goal": [
+    -0.142,
+    -0.347
+  ],
+  "goal_x": -0.142,
+  "goal_y": -0.347,
+  "source_run": "/tmp/astra-full.Yf9d21/run",
+  "initial_cube_x": -0.31970110126676776,
+  "initial_cube_y": -0.42036628831547207,
+  "initial_distance_to_goal": 0.19225060117620188,
+  "final_cube_x": -0.25103681808101885,
+  "final_cube_y": -0.39419548397978244,
+  "final_distance_to_goal": 0.11881263150574145,
+  "steps_attempted": 15,
+  "steps": 15,
+  "steps_with_reward": 14,
+  "total_reward": -13.754680275917053,
+  "mean_step_reward": -0.9824771625655038,
+  "decision_latency_sum_s": 20.58222887548618,
+  "mean_decision_latency_s": 1.3721485916990788,
+  "goal_reached": false,
+  "terminated": false,
+  "truncated": false,
+  "termination_reason": "Missing required motor telemetry: [(16, 'voltage'), (17, 'voltage'), (18, 'voltage'), (19, 'voltage')]",
+  "aborted": true,
+  "safety_interventions": 5,
+  "safety_interventions_by_reason": {
+    "tension_too_low": 4,
+    "tension_safety": 1
+  },
+  "safety_penalty_by_reason": {
+    "tension_too_low": -0.5819760486483574,
+    "tension_safety": -0.06674400717020035
+  },
+  "safety_penalty_sum": -0.6487200558185577,
+  "distance_reward_sum": -13.05584598821782,
+  "current_change_penalty_sum": -0.050114286597818136,
+  "hardware_error_penalty_sum": 0.0,
+  "tension_penalty_sum": 0.0,
+  "safety_filtering_penalty_sum": -0.6487200558185577,
+  "out_of_bounds_penalty_sum": 0.0,
+  "max_current": 408.0,
+  "min_voltage_v": 3.700000047683716,
+  "max_temperature_c": 26.0,
+  "hardware_error": false,
+  "hardware_error_ids": [],
+  "hardware_fault": true,
+  "hardware_fault_motor_ids": [],
+  "wall_time_s": 87.41969914198853
+}
