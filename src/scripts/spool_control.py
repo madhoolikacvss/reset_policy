@@ -3,7 +3,7 @@
 """
 Simple script to remotely control a single motor.
 Uses the exact same communication method as the RL policy.
-Usage: python spool_control.py --motor 16 --steps 100 --direction pull
+Usage: python spool_control.py --motor 4 --steps 100 --direction pull
 """
 
 import sys
@@ -48,7 +48,7 @@ def control_motor(motor_id: int, steps: int, direction: str = "pull"):
     Uses the exact same communication as the RL executor.
     
     Args:
-        motor_id: Motor ID (16, 17, 18, 19)
+        motor_id: Motor ID (1, 2, 3, 4)
         steps: Number of steps to move (each step = MAX_ENCODER_DELTA ticks)
         direction: "pull" or "release"
     """
@@ -218,8 +218,8 @@ def main():
         "--motor", "-m",
         type=int,
         required=True,
-        choices=[16, 17, 18, 19],
-        help="Motor ID to control (16, 17, 18, or 19)"
+        choices=[1, 2, 3, 4],
+        help="Motor ID to control (1, 2, 3, or 4)"
     )
     parser.add_argument(
         "--steps", "-s",

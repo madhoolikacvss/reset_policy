@@ -357,11 +357,11 @@ def train(env, config=config):
         if (episode + 1) % render_every == 0:
             if hasattr(env, "renderer") and env.renderer is not None:
                 if env.last_valid_observation is not None:
-                    cube_x_cm = (env.last_valid_observation.cube_x - env.grid.x_min) * 100
-                    cube_y_cm = (env.last_valid_observation.cube_y - env.grid.y_min) * 100
+                    cube_x_cm = (env.last_valid_observation.cube_x) * 100
+                    cube_y_cm = (env.last_valid_observation.cube_y) * 100
 
                     goals_cm = [
-                        ((gx - env.grid.x_min) * 100, (gy - env.grid.y_min) * 100)
+                        ((gx) * 100, (gy) * 100)
                         for gx, gy in config.environment.fixed_goals
                     ]
                     current_goal_idx = episode % len(config.environment.fixed_goals)

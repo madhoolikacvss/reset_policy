@@ -42,8 +42,8 @@ for row, motor_path in zip(episodes.itertuples(index=False), motor_files):
     ):
         raise ValueError(f"Final distance mismatch in {motor_path.name}")
 
-# Success is the environment's 5 mm threshold.
-episodes["success_5mm"] = episodes["final_distance_to_goal"] < 0.005
+# Success is the environment's 3 cm threshold.
+episodes["success_3cm"] = episodes["final_distance_to_goal"] < 0.03
 episodes["within_5cm"] = episodes["final_distance_to_goal"] <= 0.05
 episodes["within_10cm"] = episodes["final_distance_to_goal"] <= 0.10
 
@@ -53,8 +53,8 @@ last_10_percent = episodes.tail(last_10_percent_count)
 
 print(f"Episodes analyzed: {n_episodes}")
 print(
-    f"5 mm successes: {episodes['success_5mm'].sum()} "
-    f"({100 * episodes['success_5mm'].mean():.1f}%)"
+    f"3 cm successes: {episodes['success_3cm'].sum()} "
+    f"({100 * episodes['success_3cm'].mean():.1f}%)"
 )
 print(
     f"Final position within 5 cm: {episodes['within_5cm'].sum()} "
@@ -69,8 +69,8 @@ print(
     f"{last_10_percent.relative_episode.iloc[0]}–{last_10_percent.relative_episode.iloc[-1]}):"
 )
 print(
-    f"  5 mm successes: {last_10_percent['success_5mm'].sum()} "
-    f"({100 * last_10_percent['success_5mm'].mean():.1f}%)"
+    f"  3 cm successes: {last_10_percent['success_3cm'].sum()} "
+    f"({100 * last_10_percent['success_3cm'].mean():.1f}%)"
 )
 print(
     f"  Within 5 cm: {last_10_percent['within_5cm'].sum()} "
@@ -88,7 +88,7 @@ x = episodes["relative_episode"]
 distance_cm = 100 * episodes["final_distance_to_goal"]
 
 axes[0].plot(x, distance_cm, color="tab:blue", linewidth=1.5, label="Final distance")
-axes[0].axhline(0.5, color="tab:red", linestyle="--", label="5 mm success boundary")
+axes[0].axhline(3.0, color="tab:red", linestyle="--", label="3 cm success boundary")
 axes[0].axhline(5, color="tab:orange", linestyle=":", label="5 cm")
 axes[0].axhline(10, color="tab:green", linestyle=":", label="10 cm")
 axes[0].set_ylabel("Final distance to goal (cm)")
@@ -98,7 +98,7 @@ axes[0].legend()
 
 window = max(1, round(n_episodes * 0.05))
 for column, label, color in [
-    ("success_5mm", "Within 5 mm", "tab:red"),
+    ("success_3cm", "Within 3 cm", "tab:red"),
     ("within_5cm", "Within 5 cm", "tab:orange"),
     ("within_10cm", "Within 10 cm", "tab:green"),
 ]:
@@ -128,21 +128,23 @@ goal_y = float(detail_row["goal_y"])
 
 fig, axes = plt.subplots(1, 2, figsize=(13, 5), constrained_layout=True)
 
-axes[0].plot(detail["cube_x"], detail["cube_y"], color="tab:blue", linewidth=1.5)
-axes[0].scatter(detail["cube_x"].iloc[0], detail["cube_y"].iloc[0],
+axes[0].plot(detail["cube_y"], detail["cube_x"], color="tab:blue", linewidth=1.5)
+axes[0].scatter(detail["cube_y"].iloc[0], detail["cube_x"].iloc[0],
                 color="tab:green", label="Start", zorder=3)
-axes[0].scatter(detail["cube_x"].iloc[-1], detail["cube_y"].iloc[-1],
+axes[0].scatter(detail["cube_y"].iloc[-1], detail["cube_x"].iloc[-1],
                 color="tab:red", label="Final position", zorder=3)
-axes[0].scatter(goal_x, goal_y, color="black", marker="*", s=120, label="Goal", zorder=4)
-axes[0].set_xlabel("Cube x (m)")
-axes[0].set_ylabel("Cube y (m)")
+axes[0].scatter(goal_y, goal_x, color="black", marker="*", s=120, label="Goal", zorder=4)
+axes[0].set_xlabel("Y (m)")
+axes[0].set_ylabel("X (m)")
 axes[0].set_title(f"Relative episode {DETAIL_EPISODE}: cube path")
-axes[0].axis("equal")
+axes[0].set_aspect("equal")
+axes[0].set_xlim(-0.905, 0)
+axes[0].set_ylim(-0.605, 0)
 axes[0].grid(alpha=0.25)
 axes[0].legend()
 
 axes[1].plot(detail["step"], 100 * detail["dist_to_goal"], color="tab:blue")
-axes[1].axhline(0.5, color="tab:red", linestyle="--", label="5 mm success boundary")
+axes[1].axhline(3.0, color="tab:red", linestyle="--", label="3 cm success boundary")
 axes[1].axhline(5, color="tab:orange", linestyle=":", label="5 cm")
 axes[1].axhline(10, color="tab:green", linestyle=":", label="10 cm")
 axes[1].set_xlabel("Step")

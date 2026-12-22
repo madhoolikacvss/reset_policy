@@ -17,6 +17,8 @@ from typing import Sequence
 
 import numpy as np
 
+from reset_policy.config import config
+
 
 @dataclass
 class RewardBreakdown:
@@ -76,7 +78,7 @@ class RewardFunction:
         Return a nonpositive distance reward, with zero inside the success radius.
         """
         distance = np.sqrt((cube_x - goal_x)**2 + (cube_y - goal_y)**2)
-        success = distance < 0.03
+        success = distance < config.environment.goal_success_threshold
         return 0.0 if success else -float(np.log1p(self.distance_scale * distance))
     
     def current_change_penalty(self, motor_currents: Sequence[float]) -> float:
@@ -131,7 +133,7 @@ class RewardFunction:
         """
         Compute total reward.
         
-        Distance reward: 0 to +1 (primary driver)
+        Distance reward: zero inside the success radius, negative outside
         Current change: 0 to -0.1
         Hardware error: -1.0 (terminal only)
         Tension: 0 to -0.3

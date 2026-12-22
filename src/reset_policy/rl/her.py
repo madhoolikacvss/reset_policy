@@ -27,10 +27,11 @@ sys.path.append(
     str(Path(__file__).resolve().parent.parent)
 )
 from rl.replay_buffer import Batch, ReplayBuffer
+from reset_policy.config import config
 
 # Match the env's reward constants exactly.
 DISTANCE_SCALE = 10.0
-GOAL_SUCCESS_THRESHOLD = 0.005
+GOAL_SUCCESS_THRESHOLD = config.environment.goal_success_threshold
 
 
 class HERBuffer:
@@ -45,7 +46,7 @@ class HERBuffer:
         normalize_goal:     Callable mapping physical goal -> normalized goal
                             (to write into the goal dims of the observation).
                             If None, achieved_goal is assumed already normalized.
-        distance_scale:     Exponential decay for distance reward.
+        distance_scale:     Scale of the log distance penalty.
         goal_threshold:     Distance below which the goal is considered reached.
     """
 
@@ -166,19 +167,15 @@ class HERBuffer:
                 new_distance = float(np.linalg.norm(
                     trans["achieved_goal"] - new_goal_physical
                 ))
-                new_distance_reward = float(np.exp(-self.distance_scale * new_distance))
-                new_goal_bonus = 1.0 if new_distance < self.goal_threshold else 0.0
-
-                # Combine with goal-invariant penalties
-                partial = (
+                success = new_distance < self.goal_threshold
+                new_distance_reward = 0.0 if success else -float(np.log1p(self.distance_scale * new_distance))
+                new_reward = (
                     new_distance_reward
                     + trans["current_change_penalty"]
                     + trans["hardware_error_penalty"]
                     + trans["tension_penalty"]
-                    + new_goal_bonus
+                    + trans["safety_filtering_penalty"]
                 )
-                clipped = float(np.clip(partial, 0.0, 1.0))
-                new_reward = clipped + trans["safety_filtering_penalty"]
 
                 # Relabel observation (replace goal dims)
                 new_state = self._relabel_state(trans["state"], new_goal_physical)
@@ -190,7 +187,7 @@ class HERBuffer:
                     executed_action=trans["executed_action"],
                     reward=new_reward,
                     next_state=new_next_state,
-                    done=trans["done"],
+                    done=float(success),
                     achieved_goal=trans["achieved_goal"],
                     desired_goal=new_goal_physical,
                 )

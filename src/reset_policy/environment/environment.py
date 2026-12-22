@@ -8,8 +8,8 @@ Coordinate System:
 - X-axis: vertical (up/down)
 
 Motor Mapping:
-- Motors 16, 17: horizontal pair (Y-axis)
-- Motors 18, 19: vertical pair (X-axis)
+- Motors 3, 4: horizontal pair (Y-axis)
+- Motors 1, 2: vertical pair (X-axis)
 - Action: +1 = pull (shorten string), -1 = release (lengthen string)
 """
 
@@ -65,7 +65,7 @@ class ResetPolicyEnv(gym.Env):
         self.high_current_threshold = kwargs.get('high_current_threshold', config.environment.high_current_threshold)
         
         # Goal-related config
-        self.goal_success_threshold = kwargs.get('goal_success_threshold', 0.005) 
+        self.goal_success_threshold = config.environment.goal_success_threshold
         self.goal_margin = kwargs.get('goal_margin', 0.05)  # 5 cm from edges
         
         # Spaces (20 dims: cube pos(3) + goal pos(2) + motor pos delta(4) + currents(4) + tensions(3) + target errors(4))
@@ -79,8 +79,8 @@ class ResetPolicyEnv(gym.Env):
         # Rendering
         self.render_mode = render_mode
         self.renderer = BoardRenderer(
-            board_width_cm=(self.grid.y_max - self.grid.y_min) * 100,
-            board_height_cm=(self.grid.x_max - self.grid.x_min) * 100,
+            board_width_cm=(self.grid.y_max) * 100,
+            board_height_cm=(self.grid.x_max) * 100,
             cell_size_cm=self.grid.cell_size * 100,
         )
         
@@ -287,8 +287,8 @@ class ResetPolicyEnv(gym.Env):
         
         # Update renderer
         if self.renderer is not None:
-            cube_x_cm = (observation.cube_x - self.grid.x_min) * 100
-            cube_y_cm = (observation.cube_y - self.grid.y_min) * 100
+            cube_x_cm = (observation.cube_x) * 100
+            cube_y_cm = (observation.cube_y) * 100
             self.renderer.update_step(self.step_count, cube_x_cm, cube_y_cm)
         
         # Check out of bounds
@@ -358,7 +358,7 @@ class ResetPolicyEnv(gym.Env):
             "distance_to_goal": distance_to_goal,
             "goal_position": (x_goal, y_goal),
             "cube_position": (x, y),
-            "goal_reached": distance_to_goal < self.goal_success_threshold,
+            "goal_reached": termination_reason == "goal_reached",
             "steps": self.step_count,
             "visits": visits,
             "total_reward": reward, #fianl reward after clipping
@@ -768,19 +768,19 @@ class ResetPolicyEnv(gym.Env):
         
         if x_out:
             if x < self.grid.x_min:
-                motors.append(18)  # +X (up)
-                print(f"  X violation ({x:.3f} < {self.grid.x_min:.3f}): Motor 18 (+X)")
+                motors.append(1)  # +X (up)
+                print(f"  X violation ({x:.3f} < {self.grid.x_min:.3f}): Motor 1 (+X)")
             else:
-                motors.append(19)  # -X (down)
-                print(f"  X violation ({x:.3f} > {self.grid.x_max:.3f}): Motor 19 (-X)")
+                motors.append(2)  # -X (down)
+                print(f"  X violation ({x:.3f} > {self.grid.x_max:.3f}): Motor 2 (-X)")
         
         if y_out:
             if y < self.grid.y_min:
-                motors.append(17)  # +Y (right)
-                print(f"  Y violation ({y:.3f} < {self.grid.y_min:.3f}): Motor 17 (+Y)")
+                motors.append(3)  # +Y (right)
+                print(f"  Y violation ({y:.3f} < {self.grid.y_min:.3f}): Motor 3 (+Y)")
             else:
-                motors.append(16)  # -Y (left)
-                print(f"  Y violation ({y:.3f} > {self.grid.y_max:.3f}): Motor 16 (-Y)")
+                motors.append(4)  # -Y (left)
+                print(f"  Y violation ({y:.3f} > {self.grid.y_max:.3f}): Motor 4 (-Y)")
         
         return motors
     
@@ -857,18 +857,18 @@ class ResetPolicyEnv(gym.Env):
                 print(f"  Target tension reached at step {step+1}")
                 break
             
-            # Tighten horizontal pair (16, 17)
+            # Tighten horizontal pair (3, 4)
             if horizontal_tension < target_tension * 0.8:
                 # Pull both motors to create tension
-                self.executor.move_motor_by_delta(16, step_delta)
-                self.executor.move_motor_by_delta(17, step_delta)
+                self.executor.move_motor_by_delta(4, step_delta)
+                self.executor.move_motor_by_delta(3, step_delta)
                 print(f"  Step {step+1}: Tightening horizontal")
             
-            # Tighten vertical pair (18, 19)
+            # Tighten vertical pair (1, 2)
             if vertical_tension < target_tension * 0.8:
                 # Pull both motors to create tension
-                self.executor.move_motor_by_delta(18, step_delta)
-                self.executor.move_motor_by_delta(19, step_delta)
+                self.executor.move_motor_by_delta(1, step_delta)
+                self.executor.move_motor_by_delta(2, step_delta)
                 print(f"  Step {step+1}: Tightening vertical")
             
             time.sleep(wait_time)
@@ -903,8 +903,8 @@ class ResetPolicyEnv(gym.Env):
             print("[RENDER] Warning: No observation available")
             return None
         
-        cube_x_cm = (observation.cube_x - self.grid.x_min) * 100
-        cube_y_cm = (observation.cube_y - self.grid.y_min) * 100
+        cube_x_cm = (observation.cube_x) * 100
+        cube_y_cm = (observation.cube_y) * 100
         
         return self.renderer.render(
             cube_x_cm=cube_x_cm,
@@ -923,8 +923,8 @@ class ResetPolicyEnv(gym.Env):
         if observation is None:
             return None
         
-        cube_x_cm = (observation.cube_x - self.grid.x_min) * 100
-        cube_y_cm = (observation.cube_y - self.grid.y_min) * 100
+        cube_x_cm = (observation.cube_x) * 100
+        cube_y_cm = (observation.cube_y) * 100
         
         return self.renderer.render(
             cube_x_cm=cube_x_cm,

@@ -105,7 +105,7 @@ class DynamixelExecutor:
 
         # Logging
         self.diagnostic_log_file = config.training_log_dir / "motor_diagnostics.csv"
-        self.action_log_file = config.training_log_dir / "action_log.csv"
+        self.action_log_file = config.training_log_dir / "action_log_motors_1_2_3_4.csv"
         self._initialize_logs()
 
     # Logging initialization
@@ -145,18 +145,18 @@ class DynamixelExecutor:
                     writer = csv.writer(f)
                     writer.writerow([
                         "timestamp", "action_count",
-                        "action_m16", "action_m17", "action_m18", "action_m19",
-                        "delta_m16", "delta_m17", "delta_m18", "delta_m19",
-                        "target_before_m16", "target_before_m17", "target_before_m18", "target_before_m19",
-                        "target_after_m16", "target_after_m17", "target_after_m18", "target_after_m19",
-                        "position_m16", "position_m17", "position_m18", "position_m19",
-                        "current_m16_mA", "current_m17_mA", "current_m18_mA", "current_m19_mA",
-                        "voltage_m16_V", "voltage_m17_V", "voltage_m18_V", "voltage_m19_V",
-                        "temperature_m16_C", "temperature_m17_C", "temperature_m18_C", "temperature_m19_C",
-                        "pwm_m16", "pwm_m17", "pwm_m18", "pwm_m19",
-                        "velocity_m16", "velocity_m17", "velocity_m18", "velocity_m19",
-                        "hardware_status_m16", "hardware_status_m17", "hardware_status_m18", "hardware_status_m19",
-                        "packet_error_m16", "packet_error_m17", "packet_error_m18", "packet_error_m19",
+                        "action_m1", "action_m2", "action_m3", "action_m4",
+                        "delta_m1", "delta_m2", "delta_m3", "delta_m4",
+                        "target_before_m1", "target_before_m2", "target_before_m3", "target_before_m4",
+                        "target_after_m1", "target_after_m2", "target_after_m3", "target_after_m4",
+                        "position_m1", "position_m2", "position_m3", "position_m4",
+                        "current_m1_mA", "current_m2_mA", "current_m3_mA", "current_m4_mA",
+                        "voltage_m1_V", "voltage_m2_V", "voltage_m3_V", "voltage_m4_V",
+                        "temperature_m1_C", "temperature_m2_C", "temperature_m3_C", "temperature_m4_C",
+                        "pwm_m1", "pwm_m2", "pwm_m3", "pwm_m4",
+                        "velocity_m1", "velocity_m2", "velocity_m3", "velocity_m4",
+                        "hardware_status_m1", "hardware_status_m2", "hardware_status_m3", "hardware_status_m4",
+                        "packet_error_m1", "packet_error_m2", "packet_error_m3", "packet_error_m4",
                         "success", "hardware_error", "hardware_error_ids", "error_message",
                     ])
         except Exception as e:

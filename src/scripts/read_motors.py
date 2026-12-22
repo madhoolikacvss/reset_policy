@@ -2,8 +2,8 @@
 Read Hardware Error Status (address 70) from a Dynamixel motor.
 
 Usage:
-    python scripts/read_hw_status.py --motor 18
-    python scripts/read_hw_status.py --motor 18 --reboot
+    python scripts/read_hw_status.py --motor 1
+    python scripts/read_hw_status.py --motor 1 --reboot
     python scripts/read_hw_status.py --all
 """
 
@@ -335,7 +335,7 @@ def try_reboot(packet, port, motor_id):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--motor", type=int, default=None,
-                        help="Motor ID to read (16, 17, 18, 19)")
+                        help="Motor ID to read (1, 2, 3, 4)")
     parser.add_argument("--all", action="store_true",
                         help="Read all motors")
     parser.add_argument("--reboot", action="store_true",

@@ -20,11 +20,11 @@ class MotorConfig:
     
     def __post_init__(self):
         if self.motor_ids is None:
-            self.motor_ids = [16, 17, 18, 19]
+            self.motor_ids = [1, 2, 3, 4]
         if self.horizontal_pair is None:
-            self.horizontal_pair = [16, 17]  # Y-axis (left/right)
+            self.horizontal_pair = [3, 4]  # Y-axis (left/right)
         if self.vertical_pair is None:
-            self.vertical_pair = [18, 19]    # X-axis (up/down)
+            self.vertical_pair = [1, 2]    # X-axis (up/down)
 
         
 
@@ -120,7 +120,7 @@ class EnvironmentConfig:
     max_steps: int = 400
     
     # Goal settings
-    goal_success_threshold: float = 0.03 # _ cm - success when within this distance
+    goal_success_threshold: float = 0.03 # 3 cm Euclidean success radius
     goal_margin: float = 0.1  # 10 cm - keep goals away from edges
     use_fixed_goals: bool = True  # If True, cycle through fixed_goals
     fixed_goals: List = None 
@@ -134,11 +134,11 @@ class EnvironmentConfig:
     # Out of bounds penalty
     out_of_bound_penalty: float = -1.0
     
-    # Board bounds (meters)
-    x_min: float = -0.5
-    x_max: float = -0.07
-    y_min: float = -0.71
-    y_max: float = -0.12
+    # Board frame in meters, with (0, 0) at top-right. X down and Y left are negative.
+    x_min: float = -0.605
+    x_max: float = 0.0
+    y_min: float = -0.905
+    y_max: float = 0.0
     
     # Grid
     cell_size_m: float = 0.01

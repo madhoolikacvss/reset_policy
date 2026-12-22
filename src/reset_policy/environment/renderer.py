@@ -17,8 +17,8 @@ class BoardRenderer:
     
     def __init__(
         self,
-        board_width_cm=80,
-        board_height_cm=55,
+        board_width_cm=90.5,
+        board_height_cm=60.5,
         cell_size_cm=1,
         save_dir=None,
         save_every_n=1,
@@ -119,19 +119,19 @@ class BoardRenderer:
         """
         
         # Clamp for display
-        cube_x_clamped = max(0, min(self.height, cube_x_cm))
-        cube_y_clamped = max(0, min(self.width, cube_y_cm))
+        cube_x_clamped = max(-self.height, min(0, cube_x_cm))
+        cube_y_clamped = max(-self.width, min(0, cube_y_cm))
         
         out_of_bounds = (
-            cube_x_cm < 0 or cube_x_cm > self.height or
-            cube_y_cm < 0 or cube_y_cm > self.width
+            cube_x_cm < -self.height or cube_x_cm > 0 or
+            cube_y_cm < -self.width or cube_y_cm > 0
         )
         
         fig, ax = plt.subplots(figsize=(10, 8))
         
         # Setup axes
-        ax.set_xlim(0, self.width)
-        ax.set_ylim(0, self.height)
+        ax.set_xlim(-self.width, 0)
+        ax.set_ylim(-self.height, 0)
         ax.set_aspect("equal")
         ax.set_xlabel("Y (cm) - Horizontal")
         ax.set_ylabel("X (cm) - Vertical")
@@ -153,10 +153,10 @@ class BoardRenderer:
             im = ax.imshow(
                 heatmap_normalized,
                 origin='lower',
-                extent=[0, self.width, 0, self.height],
+                extent=[-self.width, 0, -self.height, 0],
                 cmap='hot',
                 alpha=0.6,
-                aspect='auto',
+                aspect='equal',
                 vmin=0,
                 vmax=1,
             )
