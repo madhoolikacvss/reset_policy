@@ -242,21 +242,22 @@ def train(env, config=config):
                 video_recorder.capture_frame()
 
             # --- Add to HER buffer ---
-            her_buffer.add(
-                state=obs,
-                action=action,
-                executed_action=step_info["executed_actions"],
-                reward=float(reward),
-                next_state=next_obs,
-                done=float(terminated),
-                achieved_goal=np.asarray(step_info["cube_position"], dtype=np.float32),
-                desired_goal=np.asarray(step_info["goal_position"], dtype=np.float32),
-                distance_reward=float(step_info.get("distance_reward", 0.0)),
-                current_change_penalty=float(step_info.get("current_change_penalty", 0.0)),
-                hardware_error_penalty=float(step_info.get("hardware_error_penalty", 0.0)),
-                tension_penalty=float(step_info.get("tension_penalty", 0.0)),
-                safety_filtering_penalty=float(step_info.get("safety_filtering_penalty", 0.0)),
-            )
+            if step_info.get("termination_reason") != "observation_failed":
+                her_buffer.add(
+                    state=obs,
+                    action=action,
+                    executed_action=step_info["executed_actions"],
+                    reward=float(reward),
+                    next_state=next_obs,
+                    done=float(terminated),
+                    achieved_goal=np.asarray(step_info["cube_position"], dtype=np.float32),
+                    desired_goal=np.asarray(step_info["goal_position"], dtype=np.float32),
+                    distance_reward=float(step_info.get("distance_reward", 0.0)),
+                    current_change_penalty=float(step_info.get("current_change_penalty", 0.0)),
+                    hardware_error_penalty=float(step_info.get("hardware_error_penalty", 0.0)),
+                    tension_penalty=float(step_info.get("tension_penalty", 0.0)),
+                    safety_filtering_penalty=float(step_info.get("safety_filtering_penalty", 0.0)),
+                )
 
             # --- Accumulate episode stats ---
             ep_reward += float(reward)

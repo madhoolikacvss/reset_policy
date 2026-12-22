@@ -1,107 +1,36 @@
-"""
-- Read external camera
-- Run AprilTag tracker
-- Convert AprilTag board coordinates
-- Return cube state in fixed board coordinates
-"""
-
+"""Live camera adapter for the HSV cube tracker used by SAC."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import replace
 import time
-from typing import Optional
-import sys
-from pathlib import Path
-sys.path.append(str(Path(__file__).resolve().parent))
 
-from cameras import CameraPair
-from april_tag.track_apriltag import AprilTagTracker
+from .cameras import CameraError, CameraPair
+from .object_tracker import ObjectObservation, ObjectTracker
 
-@dataclass
-class CubeState:
-
-    # Cube position in board coordinate frame (m)
-    x: float
-    y: float
-
-    # Cube orientation
-    yaw: float
-    detected: bool
-    timestamp: float
-
-    # Raw AprilTag pose
-    raw_pose: tuple | None = None
 
 class CubeTracker:
-
-
-    def __init__(self,camera: CameraPair,tracker: AprilTagTracker,):
+    def __init__(self, camera: CameraPair, tracker: ObjectTracker, max_frame_age: float):
         self.camera = camera
         self.tracker = tracker
+        self.max_frame_age = max_frame_age
 
+    def get_state(self) -> ObjectObservation:
+        try:
+            rgb, timestamp = self.camera.read_external(timeout=self.max_frame_age)
+        except CameraError:
+            return ObjectObservation(None, reason="camera_frame_unavailable")
 
+        state = self.tracker.estimate(rgb, timestamp)
+        if time.monotonic() - timestamp > self.max_frame_age:
+            return ObjectObservation(timestamp, reason="camera_frame_stale")
+        if not state.detected:
+            return state
+        # Preserve the checkpoint input shape for position-only perception.
+        return replace(state, yaw=0.0)
 
-    def _read_pose(self) -> Optional[tuple]:
-
-        """
-        Capture one frame and estimate cube pose.
-
-        Returns:
-            x,y,z,roll,pitch,yaw
-            in meters/radians
-        """
-
-        external, _ = self.camera.read()
-        pose, _ = self.tracker.process(external)
-        return pose
-
-
-
-    def get_state(self) -> CubeState:
-        pose = self._read_pose()
-        if pose is None:
-
-            return CubeState(
-
-                x=0.0,
-                y=0.0,
-                yaw=0.0,
-                detected=False,
-                timestamp=time.time(),
-                raw_pose=None,
-            )
-        x, y, z, roll, pitch, yaw = pose
-
-
-        # print("=============FROM cube tracker get state=========== ")
-        # print("----  positions from get_state()------")
-        # print("x: ", x)
-        # print("y: ", y)
-
-
-        return CubeState(
-
-            x=x, # meetrs
-            y=y,
-            yaw=yaw,
-            detected=True,
-            timestamp=time.time(),
-            raw_pose=pose,
-        )
-
-
-
-    def get_position(self):
-
-        """
-        Convenience function.
-
-        Returns:
-            (x,y) in m
-        """
-
+    def get_position(self) -> tuple[float, float] | None:
         state = self.get_state()
         if not state.detected:
             return None
-        return (state.x,state.y,)
+        return state.x, state.y

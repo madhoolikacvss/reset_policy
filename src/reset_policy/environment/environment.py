@@ -232,7 +232,8 @@ class ResetPolicyEnv(gym.Env):
         self.grid.visit(observation.cube_x, observation.cube_y)
         self.last_valid_observation = observation
         
-        return observation.as_numpy(), {"goal_position": (x_goal, y_goal), "cube_position": (x, y)}
+        return observation.as_numpy(), {"goal_position": (x_goal, y_goal),
+                                        "cube_position": (observation.cube_x, observation.cube_y)}
     
     
     def step(self, action):
@@ -245,6 +246,14 @@ class ResetPolicyEnv(gym.Env):
         executed_action = safety_info['action'].copy()
         action = safety_info['action']
         
+        state = self.cube_tracker.get_state()
+        if not state.detected:
+            blocked_action = np.zeros_like(executed_action)
+            return self._handle_observation_failure(
+                {**safety_info, 'action': blocked_action}, blocked_action,
+                f"Cube not detected before action: {state.reason}", action_executed=False,
+            )
+
         # Execute action
         execution_result = self.executor.execute(action)
         
@@ -271,7 +280,7 @@ class ResetPolicyEnv(gym.Env):
             )
         
         if observation_result.observation is None:
-            return self._handle_observation_failure(safety_info, executed_action)
+            return self._handle_observation_failure(safety_info, executed_action, observation_result.error_message)
         
         observation = observation_result.observation
         self.last_valid_observation = observation
@@ -612,9 +621,9 @@ class ResetPolicyEnv(gym.Env):
         
         return observation.as_numpy(), reward, True, False, info
     
-    def _handle_observation_failure(self, safety_info, executed_action):
+    def _handle_observation_failure(self, safety_info, executed_action, message, *, action_executed=True):
         """Handle observation failures (non-hardware)."""
-        print("WARNING: Observation result is None (non-hardware failure)")
+        print(f"WARNING: Observation failed: {message}")
 
         observation = self.last_valid_observation
         if observation is None:
@@ -655,8 +664,9 @@ class ResetPolicyEnv(gym.Env):
             "hardware_error": False,
             "hardware_error_ids": [],
             "hardware_error_status": {},
-            "execution_success": True,
+            "execution_success": action_executed,
             "termination_reason": "observation_failed",
+            "observation_error_message": message,
             "action_modified": safety_info['modified'],
             "safety_reason": safety_info['reason'],
             "safety_detail": safety_info['detail'],

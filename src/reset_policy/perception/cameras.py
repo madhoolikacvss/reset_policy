@@ -17,6 +17,7 @@ class CameraConfig:
     width: int = 1280
     height: int = 720
     fps: int = 15
+    max_frame_age: float | None = None
 
 
 class CameraError(RuntimeError):
@@ -103,6 +104,7 @@ class CameraPair:
             "external": None,
             # "wrist": None,
         }
+        self._frame_time = {}
         self._running = True
         self._threads = [
             threading.Thread(
@@ -143,27 +145,27 @@ class CameraPair:
             rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
             with self._lock:
                 self._frames[key] = rgb
+                self._frame_time[key] = time.monotonic()
 
-    def read(self, timeout: float = 5.0) -> np.ndarray:
-        """
-        Return the latest external RGB frame.
-
-        Waits until a frame is available or the timeout expires.
-        """
+    def read_external(self, timeout: float = 5.0) -> tuple[np.ndarray, float]:
+        """Return the latest external RGB frame and its monotonic receive time."""
         deadline = time.monotonic() + timeout
         while True:
-            time.sleep(0.2)
             with self._lock:
                 external = self._frames["external"]
-                # wrist = self._frames["wrist"]
-            if external is not None:
-                # Original dual-camera return:
-                # if external is not None and wrist is not None:
-                #     wrist = np.ascontiguousarray(np.rot90(wrist, 2))
-                #     return external, wrist
-                return external, None
-            if time.monotonic() > deadline:
+                timestamp = self._frame_time.get("external", 0.0)
+            now = time.monotonic()
+            max_age = self._config.max_frame_age
+            if external is not None and (max_age is None or now - timestamp <= max_age):
+                return external, timestamp
+            if now >= deadline:
                 raise CameraError("Timed out waiting for camera frames")
+            time.sleep(min(0.01, deadline - now))
+
+    def read(self, timeout: float = 5.0) -> tuple[np.ndarray, None]:
+        """Return the external RGB frame through the existing camera-pair interface."""
+        external, _ = self.read_external(timeout)
+        return external, None
 
     def close(self) -> None:
         self._running = False

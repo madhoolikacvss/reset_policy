@@ -13,8 +13,8 @@ sys.path.append(str(Path(__file__).resolve().parent.parent))
 torch.autograd.set_detect_anomaly(True)
 
 # Perception
-from reset_policy.perception.cameras import CameraPair
-from reset_policy.perception.april_tag.track_apriltag import AprilTagTracker
+from reset_policy.perception.cameras import CameraConfig, CameraPair
+from reset_policy.perception.object_tracker import BoardProjector, ObjectTracker, RedCubeMask
 from reset_policy.perception.cube_tracker import CubeTracker
 
 # Control
@@ -41,9 +41,8 @@ from reset_policy.config import config
 
 # Constants
 CAMERA_INTRINSICS = Path(__file__).resolve().parent.parent / "configs/camera_intrinsics.yaml"
-TAG_SIZE = 0.05
-WORLD_TAG_ID = 0
-CUBE_TAG_ID = 1
+BOARD_CALIBRATION = CAMERA_INTRINSICS.with_name("cube_board_calibration.json")
+MAX_CAMERA_FRAME_AGE = 0.35
 
 
 def create_dynamixel_bus():
@@ -106,19 +105,25 @@ def create_environment():
     print(f"Board bounds: x=[{x_min:.3f}, {x_max:.3f}], y=[{y_min:.3f}, {y_max:.3f}] m")
     print(f"Cell size: {cell_size_m:.3f} m")
 
-    print("Initializing camera...")
-    cameras = CameraPair()
-
-    print("Initializing AprilTag tracker...")
-    tag_tracker = AprilTagTracker(
-        yaml_file=str(CAMERA_INTRINSICS),
-        tag_size=TAG_SIZE,
-        world_tag_id=WORLD_TAG_ID,
-        cube_tag_id=CUBE_TAG_ID,
+    print("Initializing HSV cube tracker...")
+    board = BoardProjector(BOARD_CALIBRATION, CAMERA_INTRINSICS)
+    width, height = board.size
+    cameras = CameraPair(CameraConfig(
+        external_serial=board.serial, width=width, height=height,
+        max_frame_age=MAX_CAMERA_FRAME_AGE,
+    ))
+    cube_tracker = CubeTracker(
+        camera=cameras, tracker=ObjectTracker(board, RedCubeMask()),
+        max_frame_age=MAX_CAMERA_FRAME_AGE,
     )
 
-    cube_tracker = CubeTracker(camera=cameras, tracker=tag_tracker)
-
+    try:
+        state = cube_tracker.get_state()
+        if not state.detected:
+            raise RuntimeError(f"Red cube must be visible before motor initialization: {state.reason}")
+    except BaseException:
+        cameras.close()
+        raise
     port, packet, sync_write, sync_reads = create_dynamixel_bus()
 
     executor = DynamixelExecutor(

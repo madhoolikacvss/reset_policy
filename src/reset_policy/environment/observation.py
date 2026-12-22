@@ -20,7 +20,7 @@ from collections import Counter
 
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 
-from perception.cube_tracker import CubeTracker
+from reset_policy.perception.cube_tracker import CubeTracker
 from control.dynamixel_executor import DynamixelExecutor
 from config import config
 
@@ -165,7 +165,7 @@ class ObservationBuilder:
         if len(cube_states) == 0:
             return ObservationResult(
                 observation=None,
-                error_message="Cube not detected"
+                error_message=f"Cube not detected: {cube_state.reason}"
             )
         
         # Majority vote for cube position
