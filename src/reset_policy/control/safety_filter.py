@@ -17,7 +17,7 @@ All thresholds are from config.py for centralized management.
 from __future__ import annotations
 
 import numpy as np
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional, Tuple, Dict, List
 from enum import Enum
 
@@ -37,10 +37,20 @@ class SafetyReason(Enum):
     VOLTAGE_LOW = "voltage_low"
     VOLTAGE_CRITICAL = "voltage_critical"
     TENSION_TOO_LOW = "tension_too_low"
+    SLACK_RESTORE = "slack_restore"
     TENSION_SAFETY = "tension_safety"
     TEMPERATURE_HIGH = "temperature_high"
     TEMPERATURE_CRITICAL = "temperature_critical"
     MOTOR_STUCK = "motor_stuck"
+
+
+@dataclass(frozen=True)
+class SafetyIntervention:
+    reason: str
+    detail: str
+    motor_ids: tuple[int, ...]
+    before: tuple[float, ...]
+    after: tuple[float, ...]
 
 
 @dataclass
@@ -53,6 +63,7 @@ class SafetyResult:
     detail: str = ""
     affected_motors: List[int] = None
     pre_filter_metrics: Dict[str, float] = None
+    interventions: list[SafetyIntervention] = field(default_factory=list)
 
     def __post_init__(self):
         if self.affected_motors is None:
@@ -123,8 +134,8 @@ class SafetyFilter:
         self.enable_tension_constraint = kwargs.get('enable_tension_constraint', config.safety.enable_tension_constraint)
         self.enable_temperature_safety = kwargs.get('enable_temperature_safety', config.safety.enable_temperature_safety)
         self.enable_single_motor_tension = kwargs.get('enable_single_motor_tension', config.safety.enable_single_motor_tension)
-        self.enable_stuck_motor_safety = kwargs.get('enable_stuck_motor_safety', True)
-        self.enable_slack_motor_restore = kwargs.get('enable_slack_motor_restore', True)
+        self.enable_stuck_motor_safety = kwargs.get('enable_stuck_motor_safety', config.safety.enable_stuck_motor_safety)
+        self.enable_slack_motor_restore = kwargs.get('enable_slack_motor_restore', config.safety.enable_slack_motor_restore)
 
         # Logging
         self.log_interventions = kwargs.get('log_interventions', config.safety.log_interventions)
@@ -159,72 +170,67 @@ class SafetyFilter:
               f"stuck_motor={self.enable_stuck_motor_safety}")
 
     def filter(self, action, currents, positions, initial_positions,
-               voltages=None, temperatures=None, action_count=0):
-        """Apply safety filter to action."""
-        raw_action = action.copy()
+               voltages=None, temperatures=None, action_count=0, *, allow_slack_restore=True):
+        """Apply recovery proposals before the final protective layers."""
+        raw_action = np.asarray(action, dtype=float).copy()
+        action = raw_action.copy()
+        metrics = {"max_current": float(np.max(np.abs(currents))) if currents is not None else 0}
+        result = SafetyResult(action, raw_action, False, SafetyReason.SAFE, pre_filter_metrics=metrics)
 
-        result = SafetyResult(
-            safe_action=action.copy(),
-            raw_action=raw_action,
-            modified=False,
-            reason=SafetyReason.SAFE,
-            affected_motors=[],
-            pre_filter_metrics={
-                "max_current": float(np.max(np.abs(currents))) if currents is not None else 0,
-            }
-        )
-
-        # 1. Stuck motor safety (check first - most critical)
-        if self.enable_stuck_motor_safety and positions is not None and currents is not None:
-            action, modified, reason, detail, affected = self._apply_stuck_motor_safety(
-                action, currents, positions, self.prev_positions
-            )
-            if modified:
-                result.modified = True
-                result.reason = reason
-                result.detail = detail
-                result.affected_motors = affected
-                self._log_intervention(reason, detail, raw_action, action)
-
-        # Apply each safety layer in order
-        safety_layers = [
+        layers = [
+            (allow_slack_restore and self.enable_slack_motor_restore and currents is not None,
+             self._apply_slack_motor_restore, (currents,)),
+            (self.enable_stuck_motor_safety and positions is not None and currents is not None,
+             self._apply_stuck_motor_safety, (currents, positions, self.prev_positions)),
             (self.enable_current_aware_safety and currents is not None,
-             self._apply_current_aware_safety, (action, currents)),
-            (self.enable_temperature_safety and temperatures is not None,
-             self._apply_temperature_safety, (action, temperatures)),
-            (self.enable_voltage_safety and voltages is not None,
-             self._apply_voltage_safety, (action, voltages)),
+             self._apply_current_aware_safety, (currents,)),
             (self.enable_tension_safety and currents is not None,
-             self._apply_tension_safety, (action, currents)),
-            (self.enable_slack_motor_restore and currents is not None,
-             self._apply_slack_motor_restore, (action, currents)),
+             self._apply_tension_safety, (currents,)),
             (self.enable_tension_constraint and currents is not None,
-             self._apply_tension_constraint, (action, currents)),
-            (self.enable_current_safety and currents is not None,
-             self._apply_current_safety, (action, currents)),
+             self._apply_tension_constraint, (currents,)),
+            (self.enable_temperature_safety and temperatures is not None,
+             self._apply_temperature_safety, (temperatures,)),
+            (self.enable_voltage_safety and voltages is not None,
+             self._apply_voltage_safety, (voltages,)),
             (self.enable_position_safety and positions is not None and initial_positions is not None,
-             self._apply_position_safety, (action, positions, initial_positions)),
+             self._apply_position_safety, (positions, initial_positions)),
         ]
-
-        for enabled, safety_fn, args in safety_layers:
+        for enabled, layer, args in layers:
             if enabled:
-                action, modified, reason, detail, affected = safety_fn(*args)
+                before = action.copy()
+                action, modified, reason, detail, affected = layer(action, *args)
                 if modified:
-                    result.modified = True
-                    result.reason = reason
-                    result.detail = detail
-                    result.affected_motors = affected
-                    self._log_intervention(reason, detail, raw_action, action)
+                    self._record_layer(result, before, action, reason, detail, affected)
 
-        # Update prev_positions after all layers
+        if self.enable_current_safety and currents is not None:
+            # Report every violated constraint; overlapping limits apply the same
+            # scale once per motor.
+            before = action.copy()
+            for reason, detail, indices in self._current_limits(currents):
+                action[indices] = before[indices] * self.current_scale_factor
+                after = before.copy()
+                after[indices] = action[indices]
+                self._record_layer(result, before, after, reason, detail,
+                                   [self.motor_ids[i] for i in indices])
+
         self.prev_positions = positions.copy() if positions is not None else None
-
-        # Clamp to valid range
-        action = np.clip(action, -1.0, 1.0)
-        result.safe_action = action
+        result.safe_action = np.clip(action, -1.0, 1.0)
         self.last_result = result
-
         return result
+
+    def _record_layer(self, result, before, after, reason, detail, affected):
+        motors = tuple(dict.fromkeys(affected))
+        indices = [self.motor_ids.index(motor) for motor in motors]
+        result.interventions.append(SafetyIntervention(
+            reason.value, detail, motors,
+            tuple(map(float, before[indices])), tuple(map(float, after[indices])),
+        ))
+        if not np.array_equal(before[indices], after[indices]):
+            result.modified = True
+            result.reason = reason
+            result.detail = detail
+            result.affected_motors = list(dict.fromkeys([*result.affected_motors, *motors]))
+        self._log_intervention(reason, detail, before, after)
 
     def _apply_current_aware_safety(self, action, currents):
         """Proactively scale down actions for heavily loaded motors."""
@@ -283,7 +289,7 @@ class SafetyFilter:
             if current < SLACK_CURRENT_THRESHOLD and action[i] < RESTORE_PULL_ACTION:
                 action[i] = RESTORE_PULL_ACTION
                 modified = True
-                reason = SafetyReason.TENSION_TOO_LOW
+                reason = SafetyReason.SLACK_RESTORE
                 detail = f"Motor {motor_id}: slack ({current:.0f}mA) -> forced pull"
                 affected.append(motor_id)
 
@@ -469,43 +475,19 @@ class SafetyFilter:
 
         return action, modified, reason, detail, affected
 
-    def _apply_current_safety(self, action, currents):
-        """Enforce hard limits on currents."""
-        modified = False
-        reason = None
-        detail = ""
-        affected = []
-
-        # Check pair currents
-        h_current = abs(currents[self.h_idx[0]]) + abs(currents[self.h_idx[1]])
-        v_current = abs(currents[self.v_idx[0]]) + abs(currents[self.v_idx[1]])
-
-        if h_current > self.max_pair_current:
-            action[self.h_idx[0]] *= self.current_scale_factor
-            action[self.h_idx[1]] *= self.current_scale_factor
-            modified = True
-            reason = SafetyReason.HIGH_HORIZONTAL_CURRENT
-            detail = f"Horizontal current {h_current:.1f}mA > {self.max_pair_current}mA"
-            affected.extend(self.pair_horizontal)
-        elif v_current > self.max_pair_current:
-            action[self.v_idx[0]] *= self.current_scale_factor
-            action[self.v_idx[1]] *= self.current_scale_factor
-            modified = True
-            reason = SafetyReason.HIGH_VERTICAL_CURRENT
-            detail = f"Vertical current {v_current:.1f}mA > {self.max_pair_current}mA"
-            affected.extend(self.pair_vertical)
-
-        # Check single motor over-current
-        if not modified:
-            for i, motor_id in enumerate(self.motor_ids):
-                if abs(currents[i]) > self.max_single_current:
-                    action[i] *= self.current_scale_factor
-                    modified = True
-                    reason = SafetyReason.SINGLE_MOTOR_OVER_CURRENT
-                    detail = f"Motor {motor_id}: {abs(currents[i]):.1f}mA > {self.max_single_current}mA"
-                    affected.append(motor_id)
-
-        return action, modified, reason, detail, affected
+    def _current_limits(self, currents):
+        for indices, reason in (
+            (self.h_idx, SafetyReason.HIGH_HORIZONTAL_CURRENT),
+            (self.v_idx, SafetyReason.HIGH_VERTICAL_CURRENT),
+        ):
+            total = sum(abs(currents[i]) for i in indices)
+            if total > self.max_pair_current:
+                yield reason, f"Pair current {total:.1f}mA > {self.max_pair_current}mA", indices
+        for i, motor in enumerate(self.motor_ids):
+            current = abs(currents[i])
+            if current > self.max_single_current:
+                yield (SafetyReason.SINGLE_MOTOR_OVER_CURRENT,
+                       f"Motor {motor}: {current:.1f}mA > {self.max_single_current}mA", [i])
 
     def _apply_position_safety(self, action, positions, initial_positions):
         """Prevent motors from hitting position limits."""

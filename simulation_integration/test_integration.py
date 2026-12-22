@@ -32,7 +32,7 @@ class IntegrationTests(unittest.TestCase):
         _, reward, terminated, truncated, _ = env.step(np.zeros(4))
         self.assertTrue(terminated)
         self.assertFalse(truncated)
-        self.assertAlmostEqual(reward, 2.)
+        self.assertAlmostEqual(reward, 0.)
         env.reset(options={'goal': goal, 'start_norm': [0.2, 0.2]})
         _, _, terminated, truncated, _ = env.step(np.zeros(4))
         self.assertFalse(terminated)

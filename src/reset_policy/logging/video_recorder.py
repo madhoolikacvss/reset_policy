@@ -37,7 +37,7 @@ VIDEO_HEIGHT = 720
 VIDEO_FPS = 5
 
 # Where to save videos (relative to project logs folder)
-VIDEO_SUBDIR = "/home/madhoolika/workspace/reset_policy/src/logs/videos"  # -> logs/videos/episode_XXXX.mp4
+VIDEO_SUBDIR = "videos"  # -> logs/videos/episode_XXXX.mp4
 
 
 # ============================================================
@@ -85,6 +85,7 @@ class EpisodeVideoRecorder:
     def start_episode(self, episode_num: int):
         """Begin a new video file for the given episode."""
         self.close_writer()
+        self.last_write_time = 0.0
 
         output_path = self.save_dir / f"episode_{episode_num:04d}.mp4"
         self.writer = cv2.VideoWriter(
@@ -94,6 +95,7 @@ class EpisodeVideoRecorder:
             (self.width, self.height),
         )
         if not self.writer.isOpened():
+            self.close_writer()
             raise CameraError(f"Failed to open VideoWriter for {output_path}")
 
         print(f"[VIDEO] Recording episode {episode_num} -> {output_path}")
@@ -108,7 +110,7 @@ class EpisodeVideoRecorder:
             return  # skip to maintain target fps
 
         try:
-            rgb_frame,_ = self.camera.read()
+            rgb_frame,_ = self.camera.read(timeout=0.05)
         except Exception as e:
             print(f"[VIDEO] Frame read failed: {e}")
             return

@@ -21,8 +21,8 @@ from collections import Counter
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 
 from reset_policy.perception.cube_tracker import CubeTracker
-from control.dynamixel_executor import DynamixelExecutor
-from config import config
+from reset_policy.control.dynamixel_executor import DynamixelExecutor
+from reset_policy.config import config
 
 # Normalization constants (aligned with config)
 CURRENT_LIMIT = config.dynamixel.current_limit_mA
@@ -142,13 +142,13 @@ class ObservationBuilder:
         positions = None
         for attempt in range(max_retries):
             positions = self.executor.read_positions()
-            if positions is not None:
+            if self._valid_motor_values(positions):
                 break
             print(f"Retry {attempt+1}/{max_retries}: Failed to read positions, waiting...")
             time.sleep(retry_delay)
         
-        if positions is None:
-            raise RuntimeError("Failed to read motor positions during reset.")
+        if not self._valid_motor_values(positions):
+            raise RuntimeError("Failed to read valid motor positions during reset.")
         
         self.initial_motor_positions = np.asarray(positions, dtype=np.float32).copy()
     
@@ -158,7 +158,8 @@ class ObservationBuilder:
         cube_states = []
         for _ in range(3):
             cube_state = self.cube_tracker.get_state()
-            if cube_state.detected:
+            if (cube_state.detected and np.isfinite(np.asarray([cube_state.x, cube_state.y, cube_state.yaw], dtype=float)).all()
+                    and all(other.timestamp != cube_state.timestamp for other in cube_states)):
                 cube_states.append(cube_state)
             time.sleep(0.05)
         
@@ -189,13 +190,13 @@ class ObservationBuilder:
         
         # Get motor positions
         motor_positions = self.executor.read_positions()
-        if motor_positions is None:
-            return self._create_error_result("Failed to read motor positions")
+        if not self._valid_motor_values(motor_positions):
+            return self._create_error_result("Failed to read valid motor positions")
         
         # Get motor currents
         motor_currents = self.executor.read_currents()
-        if motor_currents is None:
-            return self._create_error_result("Failed to read motor currents")
+        if not self._valid_motor_values(motor_currents):
+            return self._create_error_result("Failed to read valid motor currents")
         
         # Initialize if needed
         if self.initial_motor_positions is None:
@@ -249,6 +250,13 @@ class ObservationBuilder:
         
         return ObservationResult(observation=observation)
     
+    def _valid_motor_values(self, values):
+        try:
+            values = np.asarray(values, dtype=float)
+        except (TypeError, ValueError):
+            return False
+        return values.shape == (len(self.executor.motor_ids),) and bool(np.isfinite(values).all())
+
     def _create_error_result(self, message: str) -> ObservationResult:
         """Create error result with hardware error state."""
         hardware_error, error_ids, error_status, _ = self.executor.get_hardware_error_state()

@@ -106,14 +106,19 @@ class ReplayBuffer:
         achieved_goal = np.asarray(achieved_goal, dtype=np.float32).reshape(self.goal_dim)
         desired_goal = np.asarray(desired_goal, dtype=np.float32).reshape(self.goal_dim)
 
-        self._states.append(state)
-        self._actions.append(action)
-        self._executed_actions.append(executed_action)
+        if not all(np.isfinite(value).all() for value in (
+            state, action, executed_action, next_state, achieved_goal, desired_goal, reward, done,
+        )):
+            raise ValueError("Cannot store a non-finite replay transition")
+
+        self._states.append(state.copy())
+        self._actions.append(action.copy())
+        self._executed_actions.append(executed_action.copy())
         self._rewards.append(float(reward))
-        self._next_states.append(next_state)
+        self._next_states.append(next_state.copy())
         self._dones.append(float(done))
-        self._achieved_goals.append(achieved_goal)
-        self._desired_goals.append(desired_goal)
+        self._achieved_goals.append(achieved_goal.copy())
+        self._desired_goals.append(desired_goal.copy())
 
         self._cache = None  # invalidate
 
@@ -159,22 +164,21 @@ class ReplayBuffer:
         if len(self) == 0:
             raise RuntimeError("Cannot sample from an empty buffer.")
 
-        cache = self._get_cache()
         n = len(self)
+        idx = np.random.choice(n, size=batch_size, replace=batch_size > n)
 
-        # With replacement if batch_size > n, otherwise without replacement.
-        replace = batch_size > n
-        idx = np.random.choice(n, size=batch_size, replace=replace)
+        def gather(values):
+            return torch.from_numpy(np.asarray([values[i] for i in idx], dtype=np.float32))
 
         batch = Batch(
-            states=torch.from_numpy(cache["states"][idx].copy()),
-            actions=torch.from_numpy(cache["actions"][idx].copy()),
-            executed_actions=torch.from_numpy(cache["executed_actions"][idx].copy()),
-            rewards=torch.from_numpy(cache["rewards"][idx].copy()),
-            next_states=torch.from_numpy(cache["next_states"][idx].copy()),
-            dones=torch.from_numpy(cache["dones"][idx].copy()),
-            achieved_goals=torch.from_numpy(cache["achieved_goals"][idx].copy()),
-            desired_goals=torch.from_numpy(cache["desired_goals"][idx].copy()),
+            states=gather(self._states),
+            actions=gather(self._actions),
+            executed_actions=gather(self._executed_actions),
+            rewards=gather(self._rewards),
+            next_states=gather(self._next_states),
+            dones=gather(self._dones),
+            achieved_goals=gather(self._achieved_goals),
+            desired_goals=gather(self._desired_goals),
         )
 
         if device is not None:
@@ -188,20 +192,20 @@ class ReplayBuffer:
         """Build and cache stacked numpy arrays. Invalidated on add()."""
         if self._cache is None:
             self._cache = {
-                "states": np.stack(self._states, axis=0),
-                "actions": np.stack(self._actions, axis=0),
-                "executed_actions": np.stack(self._executed_actions, axis=0),
+                "states": np.asarray(self._states, dtype=np.float32).reshape(len(self), self.state_dim),
+                "actions": np.asarray(self._actions, dtype=np.float32).reshape(len(self), self.action_dim),
+                "executed_actions": np.asarray(self._executed_actions, dtype=np.float32).reshape(len(self), self.action_dim),
                 "rewards": np.asarray(self._rewards, dtype=np.float32),
-                "next_states": np.stack(self._next_states, axis=0),
+                "next_states": np.asarray(self._next_states, dtype=np.float32).reshape(len(self), self.state_dim),
                 "dones": np.asarray(self._dones, dtype=np.float32),
-                "achieved_goals": np.stack(self._achieved_goals, axis=0),
-                "desired_goals": np.stack(self._desired_goals, axis=0),
+                "achieved_goals": np.asarray(self._achieved_goals, dtype=np.float32).reshape(len(self), self.goal_dim),
+                "desired_goals": np.asarray(self._desired_goals, dtype=np.float32).reshape(len(self), self.goal_dim),
             }
         return self._cache
 
     # ---------- Persistence ----------
 
-    def save(self, path: str | Path) -> None:
+    def save(self, path: str | Path, *, pipeline_signature: str = "") -> None:
         """Save the buffer to a .npz file."""
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -219,41 +223,45 @@ class ReplayBuffer:
             state_dim=np.array([self.state_dim]),
             action_dim=np.array([self.action_dim]),
             goal_dim=np.array([self.goal_dim]),
+            pipeline_signature=np.array(pipeline_signature),
         )
         print(f"Saved {len(self)} transitions to {path}")
 
     @classmethod
-    def load(cls, path: str | Path) -> "ReplayBuffer":
+    def load(cls, path: str | Path, *, pipeline_signature: str | None = None) -> "ReplayBuffer":
         """Load the buffer from a .npz file."""
         path = Path(path)
-        data = np.load(path)
-
-        buf = cls(
-            state_dim=int(data["state_dim"][0]),
-            action_dim=int(data["action_dim"][0]),
-            goal_dim=int(data["goal_dim"][0]),
-        )
-
-        states = data["states"]
-        actions = data["actions"]
-        executed_actions = data["executed_actions"]
-        rewards = data["rewards"]
-        next_states = data["next_states"]
-        dones = data["dones"]
-        achieved_goals = data["achieved_goals"]
-        desired_goals = data["desired_goals"]
-
-        for t in range(states.shape[0]):
-            buf.add(
-                state=states[t],
-                action=actions[t],
-                executed_action=executed_actions[t],
-                reward=float(rewards[t]),
-                next_state=next_states[t],
-                done=float(dones[t]),
-                achieved_goal=achieved_goals[t],
-                desired_goal=desired_goals[t],
+        with np.load(path, allow_pickle=False) as data:
+            if pipeline_signature is not None and (
+                "pipeline_signature" not in data or data["pipeline_signature"].item() != pipeline_signature
+            ):
+                raise ValueError(f"Incompatible replay buffer for current board, motor order, or reward: {path}")
+            buf = cls(
+                state_dim=int(data["state_dim"][0]),
+                action_dim=int(data["action_dim"][0]),
+                goal_dim=int(data["goal_dim"][0]),
             )
+
+            states = data["states"]
+            actions = data["actions"]
+            executed_actions = data["executed_actions"]
+            rewards = data["rewards"]
+            next_states = data["next_states"]
+            dones = data["dones"]
+            achieved_goals = data["achieved_goals"]
+            desired_goals = data["desired_goals"]
+
+            for t in range(states.shape[0]):
+                buf.add(
+                    state=states[t],
+                    action=actions[t],
+                    executed_action=executed_actions[t],
+                    reward=float(rewards[t]),
+                    next_state=next_states[t],
+                    done=float(dones[t]),
+                    achieved_goal=achieved_goals[t],
+                    desired_goal=desired_goals[t],
+                )
 
         print(f"Loaded {len(buf)} transitions from {path}")
         return buf

@@ -35,3 +35,17 @@ your REPORT.md should have the train time per episode, design desisions taken, d
 
 
 
+
+
+### Hardware SAC runs
+
+From this checkout, run `python src/scripts/main_sac.py`. Each invocation
+creates a directory under `src/logs/sac/runs/` containing its configuration,
+episode and motor CSVs, renderings, and paired checkpoints. The existing
+historical logs and checkpoints remain separate. Checkpoints are written at
+`--save_every`, at the end of training, or when a motor fault ends the run.
+
+To continue a compatible run, pass `--resume <run>/checkpoints/sac_latest.pt`.
+The checkpoint automatically loads the replay file recorded alongside it.
+Use a fresh run for legacy checkpoints or buffers that predate the current
+board frame and motor order.

@@ -5,6 +5,10 @@ SAC + HER training loop for the cube-string reset policy.
 from __future__ import annotations
 
 import time
+from contextlib import ExitStack
+from datetime import datetime, timezone
+import json
+from tempfile import mkdtemp
 from pathlib import Path
 
 import numpy as np
@@ -51,17 +55,17 @@ def _build_agent(device: torch.device) -> SACAgent:
     return SACAgent(cfg, device=device)
 
 
-def _build_her_buffer() -> HERBuffer:
+def _build_her_buffer(run_config, buffer_init=None) -> HERBuffer:
     """Build the HER-wrapped replay buffer, warm-starting if configured."""
     base = ReplayBuffer(state_dim=20, action_dim=4, goal_dim=2)
 
-    buffer_init = getattr(config.training, "buffer_init", None)
-    if buffer_init is not None and Path(buffer_init).exists():
+    if buffer_init is not None:
         print(f"Warm-starting buffer from {buffer_init}")
-        base = ReplayBuffer.load(buffer_init)
-        print(f"Loaded {len(base)} transitions")
+        base = ReplayBuffer.load(buffer_init, pipeline_signature=_pipeline_signature(run_config))
+        if (base.state_dim, base.action_dim, base.goal_dim) != (20, 4, 2):
+            raise ValueError("Replay observation, action, or goal dimensions do not match SAC")
 
-    her_k = getattr(config.training, "her_k", 4)
+    her_k = getattr(run_config.training, "her_k", 4)
 
     return HERBuffer(
         base_buffer=base,
@@ -72,9 +76,11 @@ def _build_her_buffer() -> HERBuffer:
     )
 
 
-def _resume_agent(agent: SACAgent, resume_from: str, device: torch.device) -> int:
-    """Load agent weights from a checkpoint. Returns start_global_step."""
-    ckpt = torch.load(resume_from, map_location=device)
+def _resume_agent(agent: SACAgent, resume_from: str, device: torch.device, run_config):
+    """Load a matching policy checkpoint and locate its committed replay."""
+    ckpt = torch.load(resume_from, map_location=device, weights_only=True)
+    if ckpt.get("pipeline_signature") != _pipeline_signature(run_config):
+        raise ValueError("Checkpoint is incompatible with the current board, motor order, or reward")
 
     agent.actor.load_state_dict(ckpt["agent"]["actor"])
     agent.q1.load_state_dict(ckpt["agent"]["q1"])
@@ -89,25 +95,50 @@ def _resume_agent(agent: SACAgent, resume_from: str, device: torch.device) -> in
     agent.alpha_opt.load_state_dict(ckpt["agent"]["alpha_opt"])
     agent._update_step = int(ckpt["agent"].get("update_step", 0))
 
-    return int(ckpt.get("global_step", 0)), int(ckpt.get("episode", -1)) + 1
+    return (int(ckpt["global_step"]), int(ckpt["episode"]) + 1,
+            Path(resume_from).parent / ckpt["buffer_file"])
 
 
 # ---------------- Main training loop ----------------
 
-def train(env, config=config):
-    """Train SAC + HER policy. Mirrors PPO's train(env, config)."""
+def _pipeline_signature(run_config):
+    limits = run_config.environment
+    return json.dumps({
+        "version": 1,
+        "motor_order": run_config.motor.motor_ids,
+        "pairs": [run_config.motor.horizontal_pair, run_config.motor.vertical_pair],
+        "board_bounds": [limits.x_min, limits.x_max, limits.y_min, limits.y_max],
+        "success_threshold": limits.goal_success_threshold,
+        "safety_weight": limits.safety_penalty_weight,
+    }, sort_keys=True)
 
-    # --- Device ---
+
+def create_run_directory(run_config):
+    root = Path(run_config.project_root) / "src" / "logs" / "sac" / "runs"
+    root.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return Path(mkdtemp(prefix=f"{stamp}_", dir=root))
+
+
+def train(env, config=config, *, run_dir=None):
+    """Train SAC + HER with a separate set of artifacts for each invocation."""
+    run_dir = create_run_directory(config) if run_dir is None else Path(run_dir)
+    with ExitStack() as cleanup:
+        return _train(env, config, run_dir, cleanup)
+
+
+def _train(env, config, run_dir, cleanup):
     device = torch.device(config.training.device)
-    print(f"Training on {device}")
-
-    # --- Log / checkpoint directories ---
-    logs_root = Path("/home/madhoolika/workspace/reset_policy/src/logs")
-    log_dir = logs_root / "sac"
-    ckpt_dir = Path(config.checkpoint_dir) / "sac"
+    log_dir = run_dir
+    ckpt_dir = run_dir / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
+    print(f"Training on {device}")
     print(f"Logging to: {log_dir}")
     print(f"Checkpoints: {ckpt_dir}")
+    (run_dir / "run_config.json").write_text(json.dumps({
+        name: vars(getattr(config, name))
+        for name in ("motor", "dynamixel", "safety", "environment", "training")
+    }, indent=2, default=str) + "\n")
 
     # --- Build agent ---
     agent = _build_agent(device)
@@ -117,33 +148,38 @@ def train(env, config=config):
     start_global_step = 0
 
     resume_from = getattr(config.training, "resume_from", None)
-    if resume_from is not None and Path(resume_from).exists():
+    buffer_init = getattr(config.training, "buffer_init", None)
+    if resume_from is not None:
         print(f"\nResuming from checkpoint: {resume_from}")
-        start_global_step, start_episode = _resume_agent(agent, resume_from, device)
+        start_global_step, start_episode, paired_buffer = _resume_agent(agent, resume_from, device, config)
+        if buffer_init is None:
+            buffer_init = paired_buffer
         print(f"  episode={start_episode}, global_step={start_global_step}")
 
     # --- Build buffer ---
-    her_buffer = _build_her_buffer()
+    her_buffer = _build_her_buffer(config, buffer_init)
 
     # --- Build logger ---
     logger = SACLogger(log_dir)
+    cleanup.callback(logger.close)
 
     # --- Training hyperparameters ---
     total_episodes = config.training.episodes
-    batch_size = 256
-    warmup_steps = 5000
+    batch_size = getattr(config.training, "batch_size", 256)
+    warmup_steps = getattr(config.training, "warmup_steps", 5000)
     updates_per_step = 1
     log_every = 10
     save_every = config.training.save_every
     render_every = config.training.render_every
-    if save_every <= 0:
-        raise ValueError("config.training.save_every must be a positive integer")
+    if min(total_episodes, save_every, render_every, batch_size) <= 0:
+        raise ValueError("Episodes, batch size, save interval, and render interval must be positive")
 
     # --- Video recorder (same as PPO) ---
     video_recorder = None
     if RECORD_VIDEO:
         try:
-            video_recorder = EpisodeVideoRecorder()
+            video_recorder = EpisodeVideoRecorder(save_dir=run_dir / "videos")
+            cleanup.callback(video_recorder.close)
             print(f"[VIDEO] Recorder initialized (serial={video_recorder.serial})")
         except Exception as e:
             print(f"[VIDEO] WARNING: Could not initialize video recorder: {e}")
@@ -161,6 +197,7 @@ def train(env, config=config):
     # ------------------------------------------------------------------
     # Training loop
     # ------------------------------------------------------------------
+    buffer_slot = 0
     for episode in range(start_episode, start_episode + total_episodes):
         ep_start = time.time()
 
@@ -174,6 +211,7 @@ def train(env, config=config):
         ep_current_change_penalty = 0.0
         ep_hardware_error_penalty = 0.0
         ep_tension_penalty = 0.0
+        ep_execution_penalty = 0.0
         ep_max_current = 0.0
         ep_hardware_error_ids: set = set()
         hardware_error = False
@@ -182,28 +220,16 @@ def train(env, config=config):
         terminated = False
         truncated = False
 
-        # --- Start episode logging ---
+        # Reset validates observations and has its own retry budget.
+        obs, reset_info = env.reset(options={"episode_num": episode + 1})
         logger.start_episode(episode + 1)
-        should_record = (
-            video_recorder is not None
-            and (episode + 1) % save_every == 0
-        )
+        should_record = video_recorder is not None and (episode + 1) % save_every == 0
         if should_record:
-            video_recorder.start_episode(episode + 1)
-
-        # --- Update renderer for the new episode ---
-        if hasattr(env, "renderer") and env.renderer is not None:
-            env.renderer.update_episode(episode + 1)
-
-        # --- Reset env ---
-        try:
-            obs, reset_info = env.reset(options={"episode_num": episode + 1})
-        except RuntimeError as e:
-            print(f"\n!! env.reset failed: {e}")
-            print("!! sleeping 10s, then retrying")
-            time.sleep(10.0)
-            logger.close_motor_log()
-            continue
+            try:
+                video_recorder.start_episode(episode + 1)
+            except (RuntimeError, OSError) as exc:
+                print(f"[VIDEO] Could not start episode recording: {exc}")
+                should_record = False
 
         goal_xy = np.asarray(
             reset_info.get("goal_position", env.goal_position),
@@ -214,12 +240,10 @@ def train(env, config=config):
         done = False
         while not done:
             ep_steps += 1
-            global_step += 1
-
             obs_before = obs
 
             # Action selection
-            if global_step <= warmup_steps:
+            if global_step < warmup_steps:
                 action = np.random.uniform(-1.0, 1.0, size=(4,)).astype(np.float32)
             else:
                 action = agent.select_action(obs.astype(np.float32), deterministic=False)
@@ -227,6 +251,12 @@ def train(env, config=config):
             # Step env
             next_obs, reward, terminated, truncated, step_info = env.step(action)
             done = bool(terminated or truncated)
+            if step_info.get("command_sent"):
+                global_step += 1
+            reason = step_info.get("termination_reason")
+            valid_transition = step_info.get("command_sent") and reason not in {
+                "observation_failed", "execution_failed",
+            }
 
             # --- Step logging ---
             logger.log_step(
@@ -242,7 +272,7 @@ def train(env, config=config):
                 video_recorder.capture_frame()
 
             # --- Add to HER buffer ---
-            if step_info.get("termination_reason") != "observation_failed":
+            if valid_transition:
                 her_buffer.add(
                     state=obs,
                     action=action,
@@ -257,6 +287,7 @@ def train(env, config=config):
                     hardware_error_penalty=float(step_info.get("hardware_error_penalty", 0.0)),
                     tension_penalty=float(step_info.get("tension_penalty", 0.0)),
                     safety_filtering_penalty=float(step_info.get("safety_filtering_penalty", 0.0)),
+                    relabel=reason not in {"hardware_error", "out_of_bounds", "high_current"},
                 )
 
             # --- Accumulate episode stats ---
@@ -265,12 +296,13 @@ def train(env, config=config):
             ep_current_change_penalty += float(step_info.get("current_change_penalty", 0.0))
             ep_hardware_error_penalty += float(step_info.get("hardware_error_penalty", 0.0))
             ep_tension_penalty += float(step_info.get("tension_penalty", 0.0))
+            ep_execution_penalty += float(step_info.get("execution_penalty", 0.0))
             ep_max_current = max(ep_max_current, float(step_info.get("max_current", 0.0)))
 
+            p = float(step_info.get("safety_filtering_penalty", 0.0))
+            ep_safety_penalty += p
             if step_info.get("action_modified", False):
                 ep_safety_count += 1
-                p = float(step_info.get("safety_filtering_penalty", 0.0))
-                ep_safety_penalty += p
                 reason = step_info.get("safety_reason", "unknown")
                 ep_safety_by_reason[reason] = ep_safety_by_reason.get(reason, 0.0) + p
 
@@ -282,7 +314,7 @@ def train(env, config=config):
             obs = next_obs
 
             # --- SAC update ---
-            if global_step > warmup_steps and len(her_buffer) >= batch_size:
+            if valid_transition and not step_info.get("hardware_error") and global_step > warmup_steps and len(her_buffer) >= batch_size:
                 for _ in range(updates_per_step):
                     batch = her_buffer.sample(batch_size, device=device)
                     loss_dict = agent.update(batch)
@@ -345,6 +377,7 @@ def train(env, config=config):
             "current_change_penalty_sum": ep_current_change_penalty,
             "hardware_error_penalty_sum": ep_hardware_error_penalty,
             "tension_penalty_sum": ep_tension_penalty,
+            "execution_penalty_sum": ep_execution_penalty,
             "max_current": ep_max_current,
             "hardware_error": hardware_error,
             "hardware_error_ids": ",".join(map(str, sorted(ep_hardware_error_ids))),
@@ -360,11 +393,12 @@ def train(env, config=config):
                     cube_x_cm = (env.last_valid_observation.cube_x) * 100
                     cube_y_cm = (env.last_valid_observation.cube_y) * 100
 
-                    goals_cm = [
-                        ((gx) * 100, (gy) * 100)
-                        for gx, gy in config.environment.fixed_goals
-                    ]
-                    current_goal_idx = episode % len(config.environment.fixed_goals)
+                    if config.environment.use_fixed_goals:
+                        goals_cm = [(gx * 100, gy * 100) for gx, gy in config.environment.fixed_goals]
+                        current_goal_idx = episode % len(goals_cm)
+                    else:
+                        goals_cm = [(float(goal_xy[0]) * 100, float(goal_xy[1]) * 100)]
+                        current_goal_idx = 0
 
                     env.renderer.render(
                         cube_x_cm=cube_x_cm,
@@ -394,47 +428,52 @@ def train(env, config=config):
                 f"t {ep_time:.1f}s"
             )
 
-        # --- Checkpoint ---
-        ckpt_path = ckpt_dir / "sac_latest.pt"
-        pending_agent = ckpt_dir / "sac_latest.tmp.pt"
-        pending_buffer = ckpt_dir / "buffer_latest.tmp.npz"
-        torch.save({
-            "agent": {
-                "actor": agent.actor.state_dict(),
-                "q1": agent.q1.state_dict(),
-                "q2": agent.q2.state_dict(),
-                "q1_target": agent.q1_target.state_dict(),
-                "q2_target": agent.q2_target.state_dict(),
-                "log_alpha": agent.log_alpha.detach().cpu(),
-                "actor_opt": agent.actor_opt.state_dict(),
-                "q1_opt": agent.q1_opt.state_dict(),
-                "q2_opt": agent.q2_opt.state_dict(),
-                "alpha_opt": agent.alpha_opt.state_dict(),
-                "update_step": agent._update_step,
-            },
-            "global_step": global_step,
-            "episode": episode,
-        }, pending_agent)
-
-        her_buffer.save(pending_buffer)
-        pending_buffer.replace(ckpt_dir / "buffer_latest.npz")
-        pending_agent.replace(ckpt_path)
-        print(f"  >> saved checkpoint to {ckpt_path}")
+        # Publish the agent only after its linked replay slot is complete.
+        last_episode = episode + 1 == start_episode + total_episodes
+        execution_failed = step_info.get("termination_reason") == "execution_failed"
+        if (episode + 1) % save_every == 0 or last_episode or hardware_error or execution_failed:
+            _save_checkpoint(agent, her_buffer, config, ckpt_dir, buffer_slot, episode, global_step)
+            buffer_slot = 1 - buffer_slot
 
         # --- Hardware error: stop cleanly ---
         if hardware_error:
             print("\nHardware error triggered.")
-            print("Cool down motors and restart the training script.")
+            print("Training stopped on a reported hardware fault.")
+            break
+        if execution_failed:
+            print(f"Training stopped on motor command failure: {step_info.get('execution_error_message')}")
             break
 
-    # ------------------------------------------------------------------
-    # End of training
-    # ------------------------------------------------------------------
-    if video_recorder is not None:
-        video_recorder.close()
-        print("[VIDEO] Video recorder closed")
-
-    logger.close()
     print("Training complete.")
-
     return agent
+
+
+def _save_checkpoint(agent, buffer, run_config, directory, slot, episode, global_step):
+    agent_path = directory / "sac_latest.pt"
+    pending_agent = directory / "sac_latest.tmp.pt"
+    buffer_path = directory / f"buffer_{slot}.npz"
+    pending_buffer = directory / f"buffer_{slot}.tmp.npz"
+    signature = _pipeline_signature(run_config)
+    torch.save({
+        "agent": {
+            "actor": agent.actor.state_dict(),
+            "q1": agent.q1.state_dict(),
+            "q2": agent.q2.state_dict(),
+            "q1_target": agent.q1_target.state_dict(),
+            "q2_target": agent.q2_target.state_dict(),
+            "log_alpha": agent.log_alpha.detach().cpu(),
+            "actor_opt": agent.actor_opt.state_dict(),
+            "q1_opt": agent.q1_opt.state_dict(),
+            "q2_opt": agent.q2_opt.state_dict(),
+            "alpha_opt": agent.alpha_opt.state_dict(),
+            "update_step": agent._update_step,
+        },
+        "global_step": global_step,
+        "episode": episode,
+        "pipeline_signature": signature,
+        "buffer_file": buffer_path.name,
+    }, pending_agent)
+    buffer.save(pending_buffer, pipeline_signature=signature)
+    pending_buffer.replace(buffer_path)
+    pending_agent.replace(agent_path)
+    print(f"  >> saved checkpoint to {agent_path}")

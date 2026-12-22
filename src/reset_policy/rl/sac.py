@@ -267,6 +267,8 @@ class SACAgent:
         q1_loss = F.mse_loss(q1_pred, target_q)
         q2_loss = F.mse_loss(q2_pred, target_q)
 
+        if not torch.isfinite(q1_loss + q2_loss):
+            raise FloatingPointError("SAC critic loss is non-finite")
         self.q1_opt.zero_grad()
         q1_loss.backward()
         if self.cfg.max_grad_norm is not None:
@@ -295,6 +297,8 @@ class SACAgent:
 
             actor_loss = (self.alpha.detach() * log_prob - q_new).mean()
 
+            if not torch.isfinite(actor_loss):
+                raise FloatingPointError("SAC actor loss is non-finite")
             self.actor_opt.zero_grad()
             actor_loss.backward()
             if self.cfg.max_grad_norm is not None:

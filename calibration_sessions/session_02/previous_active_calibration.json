@@ -1,0 +1,79 @@
+{
+  "source": "measured_apparatus",
+  "marker_height_m": 0.06,
+  "reference_description": "Capture vgbganw5, top camera. Four manually clicked corner references and three independently measured interior references at reported height 0.060 m. Origin top right; negative X down, negative Y left. Four-point mapping after lens correction gave maximum held-out residual 31.11 mm. Provisional systematic allowance 33 mm.",
+  "views": {
+    "top": {
+      "serial": "144223023540",
+      "size_wh": [
+        1280,
+        720
+      ],
+      "fit_xy_m": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          -0.905
+        ],
+        [
+          -0.605,
+          0.0
+        ],
+        [
+          -0.605,
+          -0.905
+        ]
+      ],
+      "fit_uv": [
+        [
+          98,
+          658
+        ],
+        [
+          1086,
+          611
+        ],
+        [
+          199,
+          132
+        ],
+        [
+          971,
+          111
+        ]
+      ],
+      "check_xy_m": [
+        [
+          -0.16,
+          -0.6
+        ],
+        [
+          -0.355,
+          -0.26
+        ],
+        [
+          -0.54,
+          -0.8
+        ]
+      ],
+      "check_uv": [
+        [
+          753,
+          489
+        ],
+        [
+          397,
+          311
+        ],
+        [
+          908,
+          143
+        ]
+      ],
+      "systematic_bound_m": 0.033
+    }
+  }
+}

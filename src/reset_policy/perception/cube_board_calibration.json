@@ -1,0 +1,58 @@
+{
+  "source": "board_surface_pose",
+  "marker_height_m": 0.06,
+  "reference_description": "Physical board surface corners with known dimensions; projected to the cube-top plane. Origin top-right. Negative X down and negative Y left.",
+  "views": {
+    "top": {
+      "serial": "144223023540",
+      "size_wh": [
+        1280,
+        720
+      ],
+      "fit_xy_m": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          -0.905
+        ],
+        [
+          -0.605,
+          -0.905
+        ],
+        [
+          -0.605,
+          0.0
+        ]
+      ],
+      "fit_uv": [
+        [
+          72.48739801466468,
+          684.8937270746092
+        ],
+        [
+          1118.0812967837803,
+          645.9276797008241
+        ],
+        [
+          985.3683339202059,
+          87.68294303948875
+        ],
+        [
+          177.1776567009603,
+          115.35278372810691
+        ]
+      ],
+      "check_xy_m": [],
+      "check_uv": [],
+      "surface_corner_reprojection_px": [
+        4.207009572889415,
+        3.8741884009491754,
+        2.6021058569249282,
+        3.098036477973742
+      ]
+    }
+  }
+}

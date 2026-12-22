@@ -15,6 +15,7 @@ Motor Mapping:
 
 from __future__ import annotations
 
+from dataclasses import asdict
 import time
 import gymnasium as gym
 import numpy as np
@@ -66,7 +67,7 @@ class ResetPolicyEnv(gym.Env):
         
         # Goal-related config
         self.goal_success_threshold = config.environment.goal_success_threshold
-        self.goal_margin = kwargs.get('goal_margin', 0.05)  # 5 cm from edges
+        self.goal_margin = kwargs.get('goal_margin', config.environment.goal_margin)
         
         # Spaces (20 dims: cube pos(3) + goal pos(2) + motor pos delta(4) + currents(4) + tensions(3) + target errors(4))
         self.observation_space = spaces.Box(
@@ -120,11 +121,11 @@ class ResetPolicyEnv(gym.Env):
             return x_goal, y_goal
         else:
             # Random sampling
-            x_goal = np.random.uniform(
+            x_goal = self.np_random.uniform(
                 self.grid.x_min + self.goal_margin,
                 self.grid.x_max - self.goal_margin
             )
-            y_goal = np.random.uniform(
+            y_goal = self.np_random.uniform(
                 self.grid.y_min + self.goal_margin,
                 self.grid.y_max - self.goal_margin
             )
@@ -141,7 +142,9 @@ class ResetPolicyEnv(gym.Env):
         time.sleep(0.5)
         
         print("\n================ ENV RESET ================")
-        self.reward_fn.prev_currents = None
+        self.reward_fn.reset()
+        if self.safety_filter is not None:
+            self.safety_filter.prev_positions = None
         if self.renderer is not None:
             self.renderer.update_episode(self.episode_count)
         
@@ -156,6 +159,10 @@ class ResetPolicyEnv(gym.Env):
         result = None
         for obs_attempt in range(5):
             result = self.obs_builder.get_observation_result()
+            if result.hardware_error:
+                self.hardware_error_occurred = True
+                self.hardware_error_details = result.error_message
+                raise RuntimeError(f"Hardware error during reset: {result.error_message}")
             if result.observation is not None:
                 break
             print(f"[RESET] Observation attempt {obs_attempt+1}/5 failed: "
@@ -179,10 +186,10 @@ class ResetPolicyEnv(gym.Env):
         if self.needs_reposition or currently_out:
             print("Repositioning cube to center...")
             success = self.reposition_cube_to_center()
+            if not success:
+                raise RuntimeError("Repositioning failed")
             self.needs_reposition = False
             self._sync_targets_with_actual_positions()
-            if not success:
-                print("WARNING: Repositioning failed - cube may still be out of bounds")
         
         # Sample new goal
         x_goal, y_goal = self.sample_goal()
@@ -228,6 +235,11 @@ class ResetPolicyEnv(gym.Env):
         
         observation = result.observation
         
+        if not (self.grid.x_min <= observation.cube_x <= self.grid.x_max
+                and self.grid.y_min <= observation.cube_y <= self.grid.y_max):
+            self.needs_reposition = True
+            raise RuntimeError("Cube is outside board bounds after reset")
+
         # Mark starting position
         self.grid.visit(observation.cube_x, observation.cube_y)
         self.last_valid_observation = observation
@@ -238,28 +250,29 @@ class ResetPolicyEnv(gym.Env):
     
     def step(self, action):
         """Execute one action step."""
-        action = np.clip(action, -1.0, 1.0)
+        # Pass the original request to the executor, which validates before clipping.
+        action = np.asarray(action)
         self.step_count += 1
         
-        # Apply safety filter
-        safety_info = self._apply_safety_filter(action)
-        executed_action = safety_info['action'].copy()
-        action = safety_info['action']
-        
         state = self.cube_tracker.get_state()
-        if not state.detected:
-            blocked_action = np.zeros_like(executed_action)
+        if not state.detected or not np.isfinite(np.asarray([state.x, state.y], dtype=float)).all():
+            blocked = np.zeros_like(action)
             return self._handle_observation_failure(
-                {**safety_info, 'action': blocked_action}, blocked_action,
+                self._command_info(blocked), blocked,
                 f"Cube not detected before action: {state.reason}", action_executed=False,
             )
 
-        # Execute action
-        execution_result = self.executor.execute(action)
+        execution_result = self.executor.execute(
+            action, safety_filter=self.safety_filter,
+            initial_positions=self.obs_builder.initial_motor_positions,
+            require_reference=True,
+        )
+        safety_info = self._command_info(action, execution_result)
+        executed_action = safety_info['action'].copy()
         
         if execution_result.hardware_error:
             return self._handle_hardware_error(
-                execution_result, safety_info, "action_execution", executed_action
+                execution_result, safety_info, "action_execution"
             )
         
         if not execution_result.success:
@@ -276,7 +289,7 @@ class ResetPolicyEnv(gym.Env):
         
         if observation_result.hardware_error:
             return self._handle_hardware_error(
-                observation_result, safety_info, "observation", executed_action
+                observation_result, safety_info, "observation"
             )
         
         if observation_result.observation is None:
@@ -355,6 +368,7 @@ class ResetPolicyEnv(gym.Env):
         
         # Info dict (updated for goal-conditioned + HER-compatible)
         info = {
+            **self._command_log_fields(safety_info),
             "distance_to_goal": distance_to_goal,
             "goal_position": (x_goal, y_goal),
             "cube_position": (x, y),
@@ -419,14 +433,17 @@ class ResetPolicyEnv(gym.Env):
             motor_currents=observation.motor_currents,
             hardware_error=False,
         )
-        # Apply a penalty for the failure
-        reward = reward_info.total - 0.5
+        execution_penalty = -0.5
+        reward = reward_info.total + execution_penalty
         
         info = {
+            **self._command_log_fields(safety_info),
             "distance_to_goal": np.sqrt((observation.cube_x - x_goal)**2 + (observation.cube_y - y_goal)**2),
             "goal_position": (x_goal, y_goal),
             "cube_position": (observation.cube_x, observation.cube_y),
             "goal_reached": False,
+            "total_reward": reward,
+            "execution_penalty": execution_penalty,
             "distance_reward": reward_info.distance_reward,
             "current_change_penalty": reward_info.current_change_penalty,
             "hardware_error_penalty": reward_info.hardware_error_penalty,
@@ -442,6 +459,7 @@ class ResetPolicyEnv(gym.Env):
             "action_modified": safety_info['modified'],
             "safety_reason": safety_info['reason'],
             "safety_detail": safety_info['detail'],
+            "executed_actions": executed_action,
             "safety_penalty": 0.0,
             "modification_magnitude": safety_info['magnitude'],
             # === NEW FOR SAC + HER ===
@@ -473,53 +491,33 @@ class ResetPolicyEnv(gym.Env):
      # Helper methods
     
     
-    def _apply_safety_filter(self, action):
-        """Apply safety filter and return safety info."""
-        safety_info = {
-            'action': action,
-            'modified': False,
-            'reason': 'no_filter',
-            'detail': '',
-            'magnitude': 0.0,
-        }
-        
-        if self.safety_filter is None:
-            return safety_info
-        
-        # Get current motor state
-        positions = self.executor.read_positions()
-        currents = self.executor.read_currents()
-        voltages = self.executor.read_voltages()
-        temperatures = self.executor.read_temperatures()
-        initial_positions = self.obs_builder.initial_motor_positions
-        
-        if positions is None or currents is None or initial_positions is None:
-            print("WARNING: Missing motor state, skipping safety filter")
-            return safety_info
-        
-        safety_result = self.safety_filter.filter(
-            action=action,
-            currents=np.array(currents),
-            positions=np.array(positions),
-            initial_positions=initial_positions,
-            voltages=np.array(voltages) if voltages is not None else None,
-            temperatures=np.array(temperatures) if temperatures is not None else None,
-            action_count=self.step_count,
-        )
-        
-        safety_info['action'] = safety_result.safe_action
-        safety_info['modified'] = safety_result.modified
-        safety_info['reason'] = safety_result.reason.value if safety_result.reason else "safe"
-        safety_info['detail'] = safety_result.detail
-        
-        if safety_result.modified:
+    def _command_info(self, action, result=None):
+        safety = result.safety_result if result is not None else None
+        sent = bool(result and result.command_sent)
+        filtered = safety.safe_action if safety is not None else action
+        modified = bool(safety and safety.modified)
+        if modified:
             self.safety_interventions_total += 1
-            safety_info['magnitude'] = np.mean(
-                np.abs(safety_result.raw_action - safety_result.safe_action)
-            )
-        
-        return safety_info
-    
+        return {
+            'action': np.asarray(filtered, dtype=np.float32) if sent else np.zeros_like(action, dtype=np.float32),
+            'modified': modified,
+            'reason': (safety.reason.value if modified and safety.reason else
+                       'safe' if sent else 'command_blocked'),
+            'detail': safety.detail if modified else '',
+            'magnitude': float(np.mean(np.abs(safety.raw_action - filtered))) if modified else 0.0,
+            'safety_interventions': [asdict(event) for event in safety.interventions] if safety else [],
+            'target_corrections': (result.target_corrections or {}) if result else {},
+            'targets_before': result.targets_before if result else None,
+            'targets_after': result.targets_after if result else None,
+            'command_sent': sent,
+        }
+
+    @staticmethod
+    def _command_log_fields(info):
+        return {key: info[key] for key in (
+            'safety_interventions', 'target_corrections', 'targets_before', 'targets_after', 'command_sent',
+        )}
+
     def _compute_safety_penalty(self, safety_info):
         """Compute safety penalty based on intervention."""
         if not safety_info['modified'] or self.safety_penalty_weight <= 0:
@@ -528,7 +526,7 @@ class ResetPolicyEnv(gym.Env):
         penalty = -self.safety_penalty_weight * (safety_info['magnitude'])
         
         # Extra penalty for dangerous interventions
-        dangerous_keywords = ["over_current", "tension", "opposing"]
+        dangerous_keywords = ["over_current", "tension", "opposing", "slack_restore"]
         if any(kw in safety_info['reason'] for kw in dangerous_keywords):
             penalty *= 1.2
 
@@ -591,6 +589,7 @@ class ResetPolicyEnv(gym.Env):
             print(f"  [SAFETY PENALTY ON HARDWARE ERROR] {safety_penalty:.2f}")
         
         info = {
+            **self._command_log_fields(safety_info),
             "distance_to_goal": np.sqrt((observation.cube_x - x_goal)**2 + (observation.cube_y - y_goal)**2),
             "goal_position": (x_goal, y_goal),
             "cube_position": (observation.cube_x, observation.cube_y),
@@ -648,6 +647,7 @@ class ResetPolicyEnv(gym.Env):
         reward = reward_info.total
 
         info = {
+            **self._command_log_fields(safety_info),
             "distance_to_goal": np.sqrt(
                 (observation.cube_x - x_goal) ** 2 + (observation.cube_y - y_goal) ** 2
             ),
@@ -789,29 +789,16 @@ class ResetPolicyEnv(gym.Env):
         if not motors_to_pull:
             return
         
-        print(f"Releasing other motors (except {motors_to_pull})...")
-        for motor in self.executor.motor_ids:
-            if motor not in motors_to_pull:
-                try:
-                    self.executor.write1(motor, 64, 0)  # TORQUE_DISABLE
-                except Exception as e:
-                    print(f"  Failed to release motor {motor}: {e}")
-        
+        released = [motor for motor in self.executor.motor_ids if motor not in motors_to_pull]
+        self.executor.release_recovery_motors(released)
+
         time.sleep(0.05)
-        
-        print(f"Moving motors {motors_to_pull}: {steps} steps of {step_delta} ticks")
-        for step in range(steps):
+        for _ in range(steps):
             for motor in motors_to_pull:
-                self.executor.move_motor_by_delta(motor, step_delta)
+                self.executor.move_motor_by_delta(motor, step_delta, safety_filter=self.safety_filter)
             time.sleep(0.05)
-        
-        print("Re-enabling all motors...")
-        for motor in self.executor.motor_ids:
-            try:
-                self.executor.write1(motor, 64, 1)
-            except Exception as e:
-                print(f"  Failed to enable motor {motor}: {e}")
-        
+
+        self.executor.reenable_recovery_motors(released)
         time.sleep(0.5)
     
     
@@ -860,15 +847,15 @@ class ResetPolicyEnv(gym.Env):
             # Tighten horizontal pair (3, 4)
             if horizontal_tension < target_tension * 0.8:
                 # Pull both motors to create tension
-                self.executor.move_motor_by_delta(4, step_delta)
-                self.executor.move_motor_by_delta(3, step_delta)
+                self.executor.move_motor_by_delta(4, step_delta, safety_filter=self.safety_filter)
+                self.executor.move_motor_by_delta(3, step_delta, safety_filter=self.safety_filter)
                 print(f"  Step {step+1}: Tightening horizontal")
             
             # Tighten vertical pair (1, 2)
             if vertical_tension < target_tension * 0.8:
                 # Pull both motors to create tension
-                self.executor.move_motor_by_delta(1, step_delta)
-                self.executor.move_motor_by_delta(2, step_delta)
+                self.executor.move_motor_by_delta(1, step_delta, safety_filter=self.safety_filter)
+                self.executor.move_motor_by_delta(2, step_delta, safety_filter=self.safety_filter)
                 print(f"  Step {step+1}: Tightening vertical")
             
             time.sleep(wait_time)

@@ -21,12 +21,7 @@ from __future__ import annotations
 from typing import Callable, Optional
 
 import numpy as np
-from pathlib import Path
-import sys
-sys.path.append(
-    str(Path(__file__).resolve().parent.parent)
-)
-from rl.replay_buffer import Batch, ReplayBuffer
+from reset_policy.rl.replay_buffer import Batch, ReplayBuffer
 from reset_policy.config import config
 
 # Match the env's reward constants exactly.
@@ -94,6 +89,7 @@ class HERBuffer:
         hardware_error_penalty: float = 0.0,
         tension_penalty: float = 0.0,
         safety_filtering_penalty: float = 0.0,
+        relabel: bool = True,
     ) -> None:
         """
         Add one transition.
@@ -115,7 +111,9 @@ class HERBuffer:
             desired_goal=desired_goal,
         )
 
-        # 2) Store a copy in the current-episode buffer with all components.
+        # Fault/fallback states are not valid future targets.
+        if not relabel:
+            return
         self._current_episode.append({
             "state": np.asarray(state, dtype=np.float32).copy(),
             "action": np.asarray(action, dtype=np.float32).copy(),
@@ -125,6 +123,7 @@ class HERBuffer:
             "achieved_goal": np.asarray(achieved_goal, dtype=np.float32).copy(),
             "desired_goal": np.asarray(desired_goal, dtype=np.float32).copy(),
             # Penalty components (goal-invariant — preserved across relabeling)
+            "reward_without_distance": float(reward) - float(distance_reward),
             "distance_reward": float(distance_reward),
             "current_change_penalty": float(current_change_penalty),
             "hardware_error_penalty": float(hardware_error_penalty),
@@ -137,11 +136,8 @@ class HERBuffer:
         Relabel the just-finished episode with k future-goal substitutions per
         transition, and add the relabeled transitions to the base buffer.
 
-        The relabeled reward is:
-            new_distance = exp(-scale * ||achieved_t - g'||)
-            new_bonus = 1.0 if ||achieved_t - g'|| < threshold else 0.0
-            partial = new_distance + change_t + hw_t + tension_t + new_bonus
-            new_reward = clip(partial, 0, 1) + safety_t
+        Replace only the distance component of the original reward.
+        Failed and unobserved states are excluded from relabeling.
 
         Returns the number of relabeled transitions added.
         """
@@ -169,13 +165,7 @@ class HERBuffer:
                 ))
                 success = new_distance < self.goal_threshold
                 new_distance_reward = 0.0 if success else -float(np.log1p(self.distance_scale * new_distance))
-                new_reward = (
-                    new_distance_reward
-                    + trans["current_change_penalty"]
-                    + trans["hardware_error_penalty"]
-                    + trans["tension_penalty"]
-                    + trans["safety_filtering_penalty"]
-                )
+                new_reward = new_distance_reward + trans["reward_without_distance"]
 
                 # Relabel observation (replace goal dims)
                 new_state = self._relabel_state(trans["state"], new_goal_physical)
@@ -216,8 +206,8 @@ class HERBuffer:
     def sample(self, batch_size: int, device=None) -> Batch:
         return self.base.sample(batch_size, device=device)
 
-    def save(self, path) -> None:
-        self.base.save(path)
+    def save(self, path, **kwargs) -> None:
+        self.base.save(path, **kwargs)
 
     @classmethod
     def load(cls, path, **her_kwargs) -> "HERBuffer":

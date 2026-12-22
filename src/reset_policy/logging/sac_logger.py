@@ -5,6 +5,7 @@ SAC-specific logger.
 from __future__ import annotations
 
 import csv
+import json
 from pathlib import Path
 
 import numpy as np
@@ -66,7 +67,7 @@ class SACLogger:
                 "safety_penalty_single_motor_over_current",
                 "safety_penalty_position_limit_pull",
                 "safety_penalty_position_limit_release",
-                "safety_penalty_motor_stuck",
+                "safety_penalty_motor_stuck", "execution_penalty_sum",
             ])
 
     def _initialize_metrics_log(self) -> None:
@@ -88,7 +89,7 @@ class SACLogger:
         motor_filename = f"episode_{episode_num:04d}_motors.csv"
         motor_filepath = self.motor_log_dir / motor_filename
 
-        self.current_motor_file = open(motor_filepath, "w", newline="")
+        self.current_motor_file = open(motor_filepath, "x", newline="")
         self.current_motor_writer = csv.writer(self.current_motor_file)
 
         # Header — matches PPO's motor log column layout (plus penalty components)
@@ -118,6 +119,8 @@ class SACLogger:
             "safety_reason",
             "modification_magnitude",
             "hardware_error",
+            "command_sent", "execution_error_message", "execution_penalty", "cube_detected", "safety_interventions",
+            "targets_before", "targets_after", "target_corrections",
         ])
 
         self._cleanup_old_motor_logs()
@@ -183,6 +186,14 @@ class SACLogger:
             step_info.get("safety_reason", ""),
             _safe(step_info.get("modification_magnitude"), 0.0),
             bool(step_info.get("hardware_error", False)),
+            bool(step_info.get("command_sent", False)),
+            step_info.get("execution_error_message", step_info.get("observation_error_message", "")),
+            _safe(step_info.get("execution_penalty"), 0.0),
+            bool(step_info.get("cube_detected", False)),
+            json.dumps(step_info.get("safety_interventions", [])),
+            json.dumps(step_info.get("targets_before")),
+            json.dumps(step_info.get("targets_after")),
+            json.dumps(step_info.get("target_corrections", {})),
         ]
 
         self.current_motor_writer.writerow(row)
@@ -238,13 +249,14 @@ class SACLogger:
                 by_reason.get("voltage_critical", 0.0),
                 by_reason.get("tension_safety", 0.0),
                 by_reason.get("opposing_motors", 0.0),
-                by_reason.get("tension_too_low", 0.0),
+                by_reason.get("tension_too_low", 0.0) + by_reason.get("slack_restore", 0.0),
                 by_reason.get("high_horizontal_current", 0.0),
                 by_reason.get("high_vertical_current", 0.0),
                 by_reason.get("single_motor_over_current", 0.0),
                 by_reason.get("position_limit_pull", 0.0),
                 by_reason.get("position_limit_release", 0.0),
                 by_reason.get("motor_stuck", 0.0),
+                row.get("execution_penalty_sum", 0.0),
             ])
 
     # ---------- Training metrics ----------

@@ -14,17 +14,17 @@ import pandas as pd
 from .params import BOARD, Params, load_params
 
 B = BOARD
-HALF_X = (B.x_max - B.x_min) / 2.0   # half extent along raw x, 0.215 m
-HALF_Y = (B.y_max - B.y_min) / 2.0   # half extent along raw y, 0.295 m
+HALF_X = (B.x_max - B.x_min) / 2.0   # half extent along raw x, 0.3025 m
+HALF_Y = (B.y_max - B.y_min) / 2.0   # half extent along raw y, 0.4525 m
 PHYSICS_DT = 0.02
-MOTORS = ["m16", "m17", "m18", "m19"]
+MOTORS = ["m1", "m2", "m3", "m4"]
 EXECUTED_COLS = [f"executed_{m}" for m in MOTORS]
 ACTION_COLS = [f"action_{m}" for m in MOTORS]
 CURRENT_COLS = [f"obs_motor_{m[1:]}_current_norm" for m in MOTORS]
 START_COLS = ["obs_cube_x_norm", "obs_cube_y_norm"]
 
-# Rows ordered m16, m17, m18, m19: unit vector from board centre toward each motor.
-_UNIT = np.array([[0.0, -1.0], [0.0, 1.0], [1.0, 0.0], [-1.0, 0.0]])
+# Rows ordered m1, m2, m3, m4: unit vector from board centre toward each motor.
+_UNIT = np.array([[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]])
 ANCHORS_XY = _UNIT * np.array([HALF_X, HALF_Y])      # motor positions (edge midpoints)
 FACE_OFFSETS_XY = B.cube_half * _UNIT                # attachment point relative to cube centre
 
@@ -37,7 +37,7 @@ class Episode:
     name: str
     start_norm: np.ndarray   # (N, 2) normalized [x, y] before each step (obs_cube_*_norm)
     real_norm: np.ndarray    # (N, 2) normalized [x, y] after each step (from cube_x, cube_y)
-    executed: np.ndarray     # (N, 4) executed actions (m16..m19)
+    executed: np.ndarray     # (N, 4) executed actions (m1..m4)
     current: np.ndarray      # (N, 4) motor current (normalized) at the START of each step
 
 
@@ -70,15 +70,26 @@ def load_episode(path: str | Path, source: str = "executed") -> Episode:
     path = Path(path)
     act_cols = EXECUTED_COLS if source == "executed" else ACTION_COLS
     header = pd.read_csv(path, nrows=0).columns
-    has_cur = all(c in header for c in CURRENT_COLS)
-    cols = ["cube_x", "cube_y", *START_COLS, *act_cols, *(CURRENT_COLS if has_cur else [])]
+    current_cols = CURRENT_COLS
+    legacy = not all(column in header for column in act_cols)
+    if legacy:
+        legacy_ids = (18, 19, 17, 16)
+        act_cols = [f"{source}_m{motor}" for motor in legacy_ids]
+        current_cols = [f"obs_motor_{motor}_current_norm" for motor in legacy_ids]
+    has_cur = all(c in header for c in current_cols)
+    cols = ["cube_x", "cube_y", *START_COLS, *act_cols, *(current_cols if has_cur else [])]
     df = pd.read_csv(path, usecols=cols).apply(pd.to_numeric, errors="coerce")
     df = df.dropna().reset_index(drop=True)
     if df.empty:
         raise ValueError(f"No valid rows in {path}")
     end = raw_to_norm(df["cube_x"].to_numpy(float), df["cube_y"].to_numpy(float))
-    cur = df[CURRENT_COLS].to_numpy(float) if has_cur else np.zeros((len(df), 4))
-    return Episode(path.stem, df[START_COLS].to_numpy(float), end,
+    cur = df[current_cols].to_numpy(float) if has_cur else np.zeros((len(df), 4))
+    start = df[START_COLS].to_numpy(float)
+    if legacy:
+        # Original logs normalized the pre-step cube position to the old control area.
+        raw_start = start * [0.43, 0.59] + [-0.50, -0.71]
+        start = raw_to_norm(*raw_start.T)
+    return Episode(path.stem, start, end,
                    df[act_cols].to_numpy(float), cur)
 
 
@@ -107,7 +118,7 @@ def compute_activation(ep: Episode, p: Params) -> np.ndarray:
 
 
 def anchors_for(p: Params) -> np.ndarray:
-    """Fixed motor locations in centred board metres, ordered m16 through m19."""
+    """Fixed motor locations in centred board metres, ordered m1 through m4."""
     return np.array([[getattr(p, f"anchor_x_{m}"), getattr(p, f"anchor_y_{m}")]
                      for m in MOTORS], dtype=float)
 
@@ -190,7 +201,7 @@ def _simulate_force(ep: Episode, p: Params) -> SimResult:
         mujoco.mj_forward(model, data)
 
     act = compute_activation(ep, p)
-    scales = np.array([p.force_scale_m16, p.force_scale_m17, p.force_scale_m18, p.force_scale_m19])
+    scales = np.array([getattr(p, f"force_scale_{motor}") for motor in MOTORS])
     substeps = max(1, int(round(p.row_dt / PHYSICS_DT)))
     pull_steps = max(1, int(round(p.pull_fraction * substeps)))
     n = len(act)

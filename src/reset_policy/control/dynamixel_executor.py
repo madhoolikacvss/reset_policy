@@ -18,15 +18,18 @@ Note: Hardware errors are FATAL - no recovery is attempted.
 from __future__ import annotations
 
 import csv
+import json
 import time
 import numpy as np
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime
+from pathlib import Path
 
 from dynamixel_sdk import *
 
 from reset_policy.config import config
+from reset_policy.control.safety_filter import SafetyFilter, SafetyReason, SafetyResult
 
 
 # Dynamixel addresses (from config)
@@ -47,6 +50,7 @@ TORQUE_ENABLE = config.dynamixel.torque_enable
 TORQUE_DISABLE = config.dynamixel.torque_disable
 MAX_ENCODER_DELTA = config.dynamixel.max_encoder_delta
 MAX_ENCODER_TRAVEL = config.dynamixel.max_encoder_travel
+MAX_TARGET_GAP = 500
 
 # Valid hardware error bits
 VALID_HW_ERROR_BITS = 0x01 | 0x04 | 0x10 | 0x20 | 0x08
@@ -64,6 +68,11 @@ class ExecutionResult:
     hardware_error_ids: list = None
     hardware_error_status: dict = None
     error_message: str = ""
+    safety_result: SafetyResult | None = None
+    targets_before: dict | None = None
+    targets_after: dict | None = None
+    target_corrections: dict | None = None
+    command_sent: bool = False
 
     def __post_init__(self):
         if self.hardware_error_ids is None:
@@ -83,6 +92,7 @@ class DynamixelExecutor:
         motor_ids,
         group_sync_write,
         group_sync_reads=None,
+        log_dir=None,
     ):
         self.port = port_handler
         self.packet = packet_handler
@@ -91,6 +101,7 @@ class DynamixelExecutor:
         self.group_sync_reads = group_sync_reads or {}
 
         # Position tracking
+        self._default_safety_filter = None
         self.targets = {}
         self.initial_positions = {}
 
@@ -104,8 +115,9 @@ class DynamixelExecutor:
         self.action_count = 0
 
         # Logging
-        self.diagnostic_log_file = config.training_log_dir / "motor_diagnostics.csv"
-        self.action_log_file = config.training_log_dir / "action_log_motors_1_2_3_4.csv"
+        log_dir = Path(log_dir) if log_dir is not None else config.training_log_dir
+        self.diagnostic_log_file = log_dir / "motor_diagnostics.csv"
+        self.action_log_file = log_dir / "action_log_motors_1_2_3_4_safety.csv"
         self._initialize_logs()
 
     # Logging initialization
@@ -158,6 +170,7 @@ class DynamixelExecutor:
                         "hardware_status_m1", "hardware_status_m2", "hardware_status_m3", "hardware_status_m4",
                         "packet_error_m1", "packet_error_m2", "packet_error_m3", "packet_error_m4",
                         "success", "hardware_error", "hardware_error_ids", "error_message",
+                        "command_sent", "safety_interventions", "target_corrections",
                     ])
         except Exception as e:
             print(f"WARNING: Could not initialize action log: {e}")
@@ -200,7 +213,6 @@ class DynamixelExecutor:
                 # ---------------- Packet error handling ----------------
                 if comm == COMM_SUCCESS and error != 0:
                     self._print_status_packet(motor_id, error)
-                    self._try_reboot(motor_id)
 
                 if attempt < 2:
                     time.sleep(0.02)
@@ -257,43 +269,6 @@ class DynamixelExecutor:
             print(f"  Alert bit SET — hardware issue. "
                 f"Read Hardware Error Status (addr 70) for details.")
             
-    def _try_reboot(self, motor_id):
-        """
-        Reboot a motor and re-initialize it.
-        Always called on packet error (software or hardware).
-        """
-        print(f"  Attempting reboot of Motor {motor_id}...")
-        dxl_comm_result = self.packet.reboot(self.port, motor_id)
-
-        if dxl_comm_result != COMM_SUCCESS:
-            print(f"  Communication Error: {self.packet.getTxRxResult(dxl_comm_result)}")
-            return False
-
-        print(f"  Successfully rebooted Dynamixel ID: {motor_id}.")
-
-        # Wait for boot to complete
-        time.sleep(0.5)
-
-        # Re-initialize: torque off → set mode → torque on
-        try:
-            self.write1(motor_id, ADDR_TORQUE_ENABLE, TORQUE_DISABLE)
-            self.write1(motor_id, ADDR_OPERATING_MODE, EXTENDED_POSITION_MODE)
-            self.write1(motor_id, ADDR_TORQUE_ENABLE, TORQUE_ENABLE)
-
-            # Sync target to current position so the first write
-            # after reboot doesn't command a big jump.
-            pos = self.read_position(motor_id)
-            if pos is not None:
-                self.targets[motor_id] = pos
-                print(f"  Motor {motor_id} re-initialized (target synced to {pos}).")
-            else:
-                print(f"  Motor {motor_id} re-initialized (could not read position).")
-        except Exception as e:
-            print(f"  Motor {motor_id} re-init failed: {e}")
-            return False
-
-        return True
-    
     def _read1_raw(self, motor_id, address):
         """Read 1 byte."""
         return self._read_raw(motor_id, address, 1)
@@ -414,8 +389,6 @@ class DynamixelExecutor:
         for motor_id in self.motor_ids:
             if not sr.isAvailable(motor_id, sr.start_address, size):
                 print(f"[SYNCREAD] {key}: motor {motor_id} not available")
-                print(f"[SYNCREAD] {key}: attempting reboot of motor {motor_id}")
-                self._try_reboot(motor_id)
                 return None
 
             if size == 1:
@@ -458,13 +431,7 @@ class DynamixelExecutor:
                     print(f"  Recovered: {pos}")
                     return pos
 
-                print(f"  Attempting position fix...")
-                self._write_goal_position_direct(motor_id, initial)
-                time.sleep(0.1)
-                pos = self._read4_raw(motor_id, ADDR_PRESENT_POSITION)
-                if pos is not None and abs(pos - initial) <= POSITION_CORRUPTION_THRESHOLD:
-                    print(f"  Fixed: {pos}")
-                    return pos
+                return None
 
         return pos
 
@@ -508,64 +475,141 @@ class DynamixelExecutor:
     def write1(self, motor_id, address, value):
         """Write 1 byte with error checking.
 
-        On a packet error, decode the status packet, print it, and try
-        a reboot to clear transient faults.
+        On a packet error, decode the status packet and report the failure.
         """
         comm, error = self.packet.write1ByteTxRx(self.port, motor_id, address, value)
         if comm != COMM_SUCCESS:
             raise RuntimeError(f"Motor {motor_id}: {self.packet.getTxRxResult(comm)}")
         if error != 0:
             self._print_status_packet(motor_id, error)
-            self._try_reboot(motor_id)
             raise RuntimeError(f"Motor {motor_id}: {self.packet.getRxPacketError(error)}")
 
-    def _write_goal_position_direct(self, motor_id, target_position):
-        """Write goal position with error handling."""
-        target_position = int(np.clip(target_position, -2147483648, 2147483647))
-
-        comm, error = self.packet.write4ByteTxRx(
-            self.port, motor_id, ADDR_GOAL_POSITION, target_position
-        )
-
-        if comm != COMM_SUCCESS or error != 0:
-            print(f"Motor {motor_id}: Write failed")
-            return False
-
-        self.targets[motor_id] = target_position
+    def move_motor_by_delta(self, motor_id, delta, max_delta=100, *, safety_filter=None):
+        """Request one recovery move through the same gate as a policy move."""
+        index = self.motor_ids.index(motor_id)
+        action = np.zeros(len(self.motor_ids))
+        action[index] = np.clip(delta, -max_delta, max_delta) / MAX_ENCODER_DELTA
+        result = self.execute(action, safety_filter=safety_filter, active_motors=(motor_id,))
+        if not result.success:
+            raise RuntimeError(result.error_message)
         return True
 
-    def move_motor_by_delta(self, motor_id, delta, max_delta=100):
-        """Move a single motor by encoder delta."""
-        delta = max(-max_delta, min(max_delta, delta))
+    def _motion_telemetry(self):
+        """Validate a fresh read before proposing any goal writes."""
+        telemetry = self._get_all_telemetry()
+        fields = ("position", "current", "voltage", "temperature", "hardware_status")
+        for motor in self.motor_ids:
+            sample = telemetry.get(motor, {})
+            for field in fields:
+                value = sample.get(field)
+                if not isinstance(value, (int, float, np.integer, np.floating)) or not np.isfinite(value):
+                    raise ValueError(f"Motor {motor}: missing or invalid {field}")
+            if sample["voltage"] <= 0 or not 0 <= sample["hardware_status"] <= 255:
+                raise ValueError(f"Motor {motor}: invalid voltage or hardware status")
+            if sample.get("torque") not in (TORQUE_DISABLE, TORQUE_ENABLE):
+                raise ValueError(f"Motor {motor}: missing or invalid torque state")
+        return telemetry
 
-        if motor_id in self.targets:
-            self.targets[motor_id] += delta
+    def _plan_targets(self, action, telemetry, active_motors, safety, reference, position_limit):
+        targets_after = {}
+        corrections = {}
+        protected = {motor for event in safety.interventions
+                     if event.reason != SafetyReason.SLACK_RESTORE.value for motor in event.motor_ids}
+        for i, motor in enumerate(self.motor_ids):
+            if motor not in active_motors:
+                continue
+            measured = int(telemetry[motor]["position"])
+            origin = int(self.initial_positions[motor])
+            previous = int(self.targets[motor])
+            delta = int(action[i] * MAX_ENCODER_DELTA)
+            original = previous + delta
+            gap = abs(previous - measured)
+            limits = []
+            # A load or travel restriction must limit the target relative to
+            # measured position, even when a prior target is still outstanding.
+            if motor in protected:
+                proposed = measured + delta
+                limits.append("protective_rebase")
+            elif gap > MAX_TARGET_GAP:
+                proposed = measured + delta
+                limits.append("target_gap_rebase")
+            else:
+                proposed = original
+            if not origin - MAX_ENCODER_TRAVEL <= measured <= origin + MAX_ENCODER_TRAVEL:
+                raise ValueError(f"Motor {motor}: measured position outside encoder travel")
+            lower = max(origin - MAX_ENCODER_TRAVEL, measured - MAX_TARGET_GAP, -2147483648)
+            upper = min(origin + MAX_ENCODER_TRAVEL, measured + MAX_TARGET_GAP, 2147483647)
+            if position_limit is not None:
+                # If a motor is already outside the episode limit, permit
+                # movement inward without snapping to the boundary.
+                lower = max(lower, min(measured, reference[i] - position_limit))
+                upper = min(upper, max(measured, reference[i] + position_limit))
+            target = int(np.clip(proposed, lower, upper))
+            if target != proposed:
+                limits.append("target_limit")
+            if target != original:
+                corrections[motor] = {"reasons": limits, "before": original,
+                                      "after": target, "measured": measured}
+            targets_after[motor] = target
+        return targets_after, corrections
 
-            lower_limit = self.initial_positions[motor_id] - MAX_ENCODER_TRAVEL
-            upper_limit = self.initial_positions[motor_id] + MAX_ENCODER_TRAVEL
-            self.targets[motor_id] = int(np.clip(
-                self.targets[motor_id], lower_limit, upper_limit
-            ))
+    def release_recovery_motors(self, motor_ids):
+        """Verify the rig is responding before starting a recovery sequence."""
+        telemetry = self._motion_telemetry()
+        fault = self._motor_fault(telemetry)
+        if fault:
+            raise RuntimeError(fault.error_message)
+        for motor in motor_ids:
+            self.write1(motor, ADDR_TORQUE_ENABLE, TORQUE_DISABLE)
 
-        return self._send_sync_write({motor_id: self.targets[motor_id]})
+    def reenable_recovery_motors(self, motor_ids):
+        """Set a measured-position target before enabling each released motor."""
+        if not motor_ids:
+            return
+        telemetry = self._motion_telemetry()
+        fault = self._motor_fault(telemetry)
+        if fault:
+            raise RuntimeError(fault.error_message)
+        measured = {}
+        for motor in motor_ids:
+            if telemetry[motor].get("torque") != TORQUE_DISABLE:
+                raise RuntimeError(f"Motor {motor}: expected disabled torque before re-enable")
+            position = int(telemetry[motor]["position"])
+            origin = self.initial_positions[motor]
+            if not np.isfinite(origin) or abs(position - origin) > MAX_ENCODER_TRAVEL:
+                raise RuntimeError(f"Motor {motor}: invalid recovery position reference")
+            measured[motor] = position
+        self._enable_at_measured_positions(measured)
+
+    def _enable_at_measured_positions(self, measured):
+        # Verify each hold write with a status packet before enabling any torque.
+        for motor, position in measured.items():
+            comm, error = self.packet.write4ByteTxRx(
+                self.port, motor, ADDR_GOAL_POSITION, position & 0xFFFFFFFF,
+            )
+            if comm != COMM_SUCCESS or error:
+                raise RuntimeError(f"Motor {motor}: hold target write failed before torque enable")
+        self.targets.update(measured)
+        for motor in measured:
+            self.write1(motor, ADDR_TORQUE_ENABLE, TORQUE_ENABLE)
 
     def _send_sync_write(self, targets_dict):
         """Send synchronized write to multiple motors."""
         self.group_sync_write.clearParam()
-
-        for motor_id, target in targets_dict.items():
-            param = [
-                DXL_LOBYTE(DXL_LOWORD(target)),
-                DXL_HIBYTE(DXL_LOWORD(target)),
-                DXL_LOBYTE(DXL_HIWORD(target)),
-                DXL_HIBYTE(DXL_HIWORD(target)),
-            ]
-            if not self.group_sync_write.addParam(motor_id, param):
-                print(f"ERROR: Failed to add motor {motor_id}")
-                return False
-
-        result = self.group_sync_write.txPacket()
-        self.group_sync_write.clearParam()
+        try:
+            for motor_id, target in targets_dict.items():
+                param = [
+                    DXL_LOBYTE(DXL_LOWORD(target)),
+                    DXL_HIBYTE(DXL_LOWORD(target)),
+                    DXL_LOBYTE(DXL_HIWORD(target)),
+                    DXL_HIBYTE(DXL_HIWORD(target)),
+                ]
+                if not self.group_sync_write.addParam(motor_id, param):
+                    print(f"ERROR: Failed to add motor {motor_id}")
+                    return False
+            result = self.group_sync_write.txPacket()
+        finally:
+            self.group_sync_write.clearParam()
 
         if result != COMM_SUCCESS:
             print(f"Sync write failed: {self.packet.getTxRxResult(result)}")
@@ -581,169 +625,119 @@ class DynamixelExecutor:
         for motor in self.motor_ids:
             self.write1(motor, ADDR_TORQUE_ENABLE, TORQUE_DISABLE)
             self.write1(motor, ADDR_OPERATING_MODE, EXTENDED_POSITION_MODE)
-            self.write1(motor, ADDR_TORQUE_ENABLE, TORQUE_ENABLE)
 
-            pos = self.read_position(motor)
-            if pos is None:
-                raise RuntimeError(f"Could not read initial position of motor {motor}")
-
-            self.initial_positions[motor] = pos
-            self.targets[motor] = pos
-            print(f"Motor {motor}: initial position = {pos}")
+        telemetry = self._motion_telemetry()
+        fault = self._motor_fault(telemetry)
+        if fault:
+            raise RuntimeError(fault.error_message)
+        if any(telemetry[m]["torque"] != TORQUE_DISABLE for m in self.motor_ids):
+            raise RuntimeError("All motors must report disabled torque before initialization")
+        measured = {m: int(telemetry[m]["position"]) for m in self.motor_ids}
+        self._enable_at_measured_positions(measured)
+        self.initial_positions.update(measured)
 
         self.log_all_motor_diagnostics(reason="initialization")
         print("Initialization complete.")
 
     # Execute RL action
-    def execute(self, action):
-        """Execute RL action."""
-        if len(action) != len(self.motor_ids):
-            raise ValueError("Action dimension does not match motors")
-
+    def execute(self, action, *, safety_filter=None, initial_positions=None, active_motors=None, require_reference=False):
+        """Validate telemetry, filter once, and commit only successfully sent targets."""
+        recovery = active_motors is not None
+        active_motors = self.motor_ids if active_motors is None else active_motors
         try:
-            if not hasattr(self, 'port') or self.port is None or not self.port.is_open:
-                print("ERROR: Port is closed - cannot execute action")
-                return ExecutionResult(
-                    success=False,
-                    error_message="Port is closed"
-                )
-        except:
-            print("ERROR: Port not available - cannot execute action")
-            return ExecutionResult(
-                success=False,
-                error_message="Port not available"
-            )
+            action = np.asarray(action, dtype=float)
+            if action.shape != (len(self.motor_ids),) or not np.isfinite(action).all():
+                raise ValueError("Invalid motor action")
+            if not self.port.is_open:
+                raise ValueError("Motor port is closed")
+            if require_reference and initial_positions is None:
+                raise ValueError("Missing episode travel reference")
+            reference = ([self.initial_positions[m] for m in self.motor_ids]
+                         if initial_positions is None else initial_positions)
+            reference = np.asarray(reference, dtype=float)
+            stored = np.asarray([[self.initial_positions[m], self.targets[m]]
+                                 for m in self.motor_ids], dtype=float)
+            if reference.shape != action.shape or not np.isfinite(reference).all() or not np.isfinite(stored).all():
+                raise ValueError("Missing or invalid motor target or travel reference")
+            telemetry = self._motion_telemetry()
+        except (KeyError, TypeError, ValueError, RuntimeError, OSError) as exc:
+            return ExecutionResult(False, error_message=f"Motor command blocked: {exc}")
 
-        self.action_count += 1
-        action = np.asarray(action, dtype=np.float32)
-
-        print(f"\n{'='*60}")
-        print(f"RL ACTION #{self.action_count}")
-        print(f"raw action: {action}")
-        print("=" * 60)
-
-        # Save targets before
-        targets_before = {m: int(self.targets[m]) for m in self.motor_ids}
-
-        # --- SYNC READ: get all positions once (replaces 4 individual reads) ---
-        current_positions = self.read_positions()
-
-        # Convert action to encoder deltas with target gap reset
-        encoder_deltas = {}
-        targets_after = {}
-
-        MAX_ALLOWED_GAP = 500
-
-        for i, (motor, action_val) in enumerate(zip(self.motor_ids, action)):
-            action_val = np.clip(action_val, -1.0, 1.0)
-            encoder_delta = int(action_val * MAX_ENCODER_DELTA)
-            encoder_deltas[motor] = encoder_delta
-
-            # Use pre-read position from sync read
-            current_pos = current_positions[i] if current_positions is not None else None
-
-            if current_pos is not None:
-                current_target = self.targets.get(motor, current_pos)
-                gap = abs(current_target - current_pos)
-
-                if gap > MAX_ALLOWED_GAP:
-                    # print(f"  Motor {motor}: Target gap {gap} > {MAX_ALLOWED_GAP}, resetting target {current_target} -> {current_pos}")
-                    self.targets[motor] = current_pos
-                    current_target = current_pos
-
-                self.targets[motor] = current_target + encoder_delta
-            else:
-                print(f"  Motor {motor}: Cannot read position, using accumulated target")
-                self.targets[motor] = self.targets.get(motor, 0) + encoder_delta
-
-            lower_limit = self.initial_positions[motor] - MAX_ENCODER_TRAVEL
-            upper_limit = self.initial_positions[motor] + MAX_ENCODER_TRAVEL
-            self.targets[motor] = int(np.clip(self.targets[motor], lower_limit, upper_limit))
-            targets_after[motor] = self.targets[motor]
-
-            # print(f"  Motor {motor}: action={action_val:+.5f} "
-            #     f"delta={encoder_delta:+d} "
-            #     f"target={targets_before[motor]} -> {self.targets[motor]}")
-
-        # Send synchronized command
-        if not self._send_sync_write(targets_after):
-            print("\n!!! COMMUNICATION FAILURE !!!")
-            # telemetry = {m: self._get_motor_telemetry(m) for m in self.motor_ids}
-            telemetry = self._get_all_telemetry()
-            self._log_action(
-                action, encoder_deltas, targets_before, targets_after, telemetry,
-                success=False, error_message="Communication failure"
-            )
-            raise RuntimeError("Dynamixel communication failure")
-
-        time.sleep(0.02)
-
-        # --- SYNC READ: hardware error status for all motors at once ---
-
-        # hw_statuses = self._sync_read("hw_status", size=1)
-
-        hardware_error_ids = []
-        hardware_error_status = {}
-        packet_errors = {}
-        # Read telemetry (per-motor, unchanged)
-        try:
-            # telemetry = {m: self._get_motor_telemetry(m) for m in self.motor_ids}
-            telemetry = self._get_all_telemetry()
-        except Exception as e:
-            print(f"ERROR: Could not read telemetry: {e}")
-            return ExecutionResult(
-                success=False,
-                error_message=f"Could not read telemetry: {e}"
-            )
-        
-
-        for motor in self.motor_ids:
-            status = telemetry[motor]["hardware_status"]
-            hardware_error_status[motor] = status
-            if status is not None and status & VALID_HW_ERROR_BITS:
-                hardware_error_ids.append(motor)
-
-        # Handle hardware errors
-        if hardware_error_ids:
-            message = (f"Dynamixel hardware error. Motors: {hardware_error_ids}. "
-                    f"Status: {hardware_error_status}")
-            print("\n" + "!" * 40)
-            print(f"HARDWARE ERROR DURING ACTION #{self.action_count}")
-            print(message)
-            print("!" * 40)
-
-            self._log_action(
-                action, encoder_deltas, targets_before, targets_after, telemetry,
-                packet_errors=packet_errors, success=False, hardware_error=True,
-                hardware_error_ids=hardware_error_ids, error_message=message
-            )
-
-            return ExecutionResult(
-                success=False,
-                hardware_error=True,
-                hardware_error_ids=hardware_error_ids,
-                hardware_error_status=hardware_error_status,
-                error_message=message,
-            )
-
-        # Success
-        self._log_action(
-            action, encoder_deltas, targets_before, targets_after, telemetry,
-            packet_errors=packet_errors, success=True
+        fault = self._motor_fault(telemetry)
+        if fault:
+            return fault
+        disabled = [m for m in active_motors if telemetry[m]["torque"] != TORQUE_ENABLE]
+        if disabled:
+            return ExecutionResult(False, error_message=f"Motor command blocked: disabled torque on {disabled}")
+        if safety_filter is None:
+            if self._default_safety_filter is None:
+                self._default_safety_filter = SafetyFilter(motor_ids=self.motor_ids)
+            safety_filter = self._default_safety_filter
+        safety = safety_filter.filter(
+            np.clip(action, -1.0, 1.0),
+            np.array([telemetry[m]["current"] for m in self.motor_ids]),
+            np.array([telemetry[m]["position"] for m in self.motor_ids]),
+            reference,
+            voltages=np.array([telemetry[m]["voltage"] for m in self.motor_ids]),
+            temperatures=np.array([telemetry[m]["temperature"] for m in self.motor_ids]),
+            allow_slack_restore=not recovery,
         )
+        try:
+            planned, corrections = self._plan_targets(
+                safety.safe_action, telemetry, active_motors, safety, reference,
+                safety_filter.max_position if safety_filter.enable_position_safety else None,
+            )
+        except ValueError as exc:
+            return ExecutionResult(False, error_message=f"Motor command blocked: {exc}", safety_result=safety)
 
-        # Print telemetry
-        # print(f"\nACTION #{self.action_count} TELEMETRY")
-        # for motor in self.motor_ids:
-        #     t = telemetry[motor]
-        #     print(f"  Motor {motor}: pos={t['position']} target={self.targets[motor]} "
-        #         f"current={t['current']}mA voltage={t['voltage']}V "
-        #         f"temp={t['temperature']}°C PWM={t['pwm']} "
-        #         f"velocity={t['velocity']} HW={t['hardware_status']}")
+        before = self.targets.copy()
+        deltas = {m: planned.get(m, before[m]) - before[m] for m in self.motor_ids}
+        after = {**before, **planned}
+        self.action_count += 1
+        try:
+            sent = self._send_sync_write(planned)
+        except (RuntimeError, OSError) as exc:
+            sent = False
+            print(f"Dynamixel target write failed: {exc}")
+        if sent:
+            self.targets.update(planned)
+            time.sleep(0.02)
+        error_message = "" if sent else "Dynamixel communication failure"
+        result = ExecutionResult(sent, error_message=error_message)
+        if sent:
+            try:
+                telemetry = self._get_all_telemetry()
+                result = self._motor_fault(telemetry) or result
+                if result.success and any(telemetry.get(m, {}).get("hardware_status") is None
+                                          for m in self.motor_ids):
+                    result = ExecutionResult(False, error_message="Post-write motor status unavailable")
+            except (KeyError, TypeError, ValueError, RuntimeError, OSError) as exc:
+                result = ExecutionResult(False, error_message=f"Post-write telemetry failed: {exc}")
+        self._log_action(
+            safety.safe_action, deltas, before, after, telemetry, success=result.success,
+            hardware_error=result.hardware_error, hardware_error_ids=result.hardware_error_ids,
+            error_message=result.error_message, command_sent=sent,
+            safety_interventions=[asdict(event) for event in safety.interventions],
+            target_corrections=corrections,
+        )
+        result.safety_result = safety
+        result.targets_before = before
+        result.targets_after = after if sent else None
+        result.target_corrections = corrections
+        result.command_sent = sent
+        return result
 
-        # print(f"  ACTION #{self.action_count} SUCCESS")
-
-        return ExecutionResult(success=True)
+    def _motor_fault(self, telemetry):
+        statuses = {m: telemetry.get(m, {}).get("hardware_status") for m in self.motor_ids}
+        fault_ids = [m for m, status in statuses.items()
+                     if status is not None and int(status) & VALID_HW_ERROR_BITS]
+        if fault_ids:
+            return ExecutionResult(
+                False, hardware_error=True, hardware_error_ids=fault_ids,
+                hardware_error_status=statuses,
+                error_message=f"Dynamixel hardware error: {statuses}",
+            )
+        return None
 
     # Hardware error handling
     def _record_hardware_error(self, motor_id, error_code):
@@ -876,7 +870,8 @@ class DynamixelExecutor:
 
     def _log_action(self, action, encoder_deltas, targets_before, targets_after, telemetry,
                     packet_errors=None, success=True, hardware_error=False,
-                    hardware_error_ids=None, error_message=""):
+                    hardware_error_ids=None, error_message="", command_sent=False,
+                    safety_interventions=None, target_corrections=None):
         """Write one CSV row for one RL action."""
         packet_errors = packet_errors or {}
         hardware_error_ids = hardware_error_ids or []
@@ -890,10 +885,11 @@ class DynamixelExecutor:
         row.extend([targets_after[m] for m in self.motor_ids])
 
         for key in ["position", "current", "voltage", "temperature", "pwm", "velocity", "hardware_status"]:
-            row.extend([telemetry[m][key] for m in self.motor_ids])
+            row.extend([telemetry.get(m, {}).get(key) for m in self.motor_ids])
 
         row.extend([packet_errors.get(m) for m in self.motor_ids])
-        row.extend([success, hardware_error, ",".join(map(str, hardware_error_ids)), error_message])
+        row.extend([success, hardware_error, ",".join(map(str, hardware_error_ids)), error_message,
+                    command_sent, json.dumps(safety_interventions or []), json.dumps(target_corrections or {})])
 
         try:
             with open(self.action_log_file, "a", newline="") as f:

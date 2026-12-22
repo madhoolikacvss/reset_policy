@@ -18,10 +18,10 @@ import yaml
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True)
 class Board:
-    x_min: float = -0.5
-    x_max: float = -0.07
-    y_min: float = -0.71
-    y_max: float = -0.12
+    x_min: float = -0.605
+    x_max: float = 0.0
+    y_min: float = -0.905
+    y_max: float = 0.0
     thickness: float = 0.02
     cube_half: float = 0.03       # 6 cm cube
     cube_mass: float = 0.062      # kg
@@ -39,23 +39,23 @@ _F = (0.02, 3.0)     # per-motor force scale, N at full activation
 BOUNDS = {
     # Board-centred metres. Envelope contains nominal edge midpoints and
     # corrected near-motor measurements +/- 5 cm; not a board-size change.
-    "anchor_x_m16": (0.0, 0.127),
-    "anchor_y_m16": (-0.295, -0.114),
-    "anchor_x_m17": (0.0, 0.132),
-    "anchor_y_m17": (0.228, 0.328),
-    "anchor_x_m18": (0.215, 0.338),
-    "anchor_y_m18": (-0.068, 0.032),
-    "anchor_x_m19": (-0.336, -0.215),
-    "anchor_y_m19": (-0.026, 0.074),
+    "anchor_x_m4": (0.0175, 0.1445),
+    "anchor_y_m4": (-0.2575, -0.0765),
+    "anchor_x_m3": (0.0175, 0.1495),
+    "anchor_y_m3": (0.2655, 0.3655),
+    "anchor_x_m1": (0.2325, 0.3555),
+    "anchor_y_m1": (-0.0305, 0.0695),
+    "anchor_x_m2": (-0.3185, -0.1975),
+    "anchor_y_m2": (0.0115, 0.1115),
     "slack_initial": (0.0, 0.05),     # m: unknown free-length excess at each resync
     "spool_speed": (0.001, 0.1),      # m/s at unit executed action
     "release_ratio": (0.1, 3.0),      # payout speed / winding speed
     "string_stiffness": (1.0, 200.0), # N/m: elastic string tension, torque limited
     # --- force model: one independent scale per motor/string ---
-    "force_scale_m16": _F,   # -y
-    "force_scale_m17": _F,   # +y
-    "force_scale_m18": _F,   # +x
-    "force_scale_m19": _F,   # -x
+    "force_scale_m4": _F,   # -y
+    "force_scale_m3": _F,   # +y
+    "force_scale_m1": _F,   # +x
+    "force_scale_m2": _F,   # -x
     "action_threshold": (-0.5, 0.5),   # executed action must exceed this to count as pulling
     "action_norm": (0.1, 10.0),        # divisor for proportional / saturating modes
     "current_ref": (0.01, 1.0),        # divisor for force_mode=current
@@ -82,14 +82,14 @@ CHOICES = {
 @dataclass
 class Params:
     # Fixed throughout a simulation; defaults reproduce nominal edge midpoints.
-    anchor_x_m16: float = 0.0
-    anchor_y_m16: float = -0.295
-    anchor_x_m17: float = 0.0
-    anchor_y_m17: float = 0.295
-    anchor_x_m18: float = 0.215
-    anchor_y_m18: float = 0.0
-    anchor_x_m19: float = -0.215
-    anchor_y_m19: float = 0.0
+    anchor_x_m4: float = 0.0175
+    anchor_y_m4: float = -0.2575
+    anchor_x_m3: float = 0.0175
+    anchor_y_m3: float = 0.3325
+    anchor_x_m1: float = 0.2325
+    anchor_y_m1: float = 0.0375
+    anchor_x_m2: float = -0.1975
+    anchor_y_m2: float = 0.0375
     string_model: str = "direct"
     slack_initial: float = 0.005
     spool_speed: float = 0.02
@@ -97,10 +97,10 @@ class Params:
     string_stiffness: float = 40.0
     force_mode: str = "proportional"
 
-    force_scale_m16: float = 0.06
-    force_scale_m17: float = 0.06
-    force_scale_m18: float = 0.06
-    force_scale_m19: float = 0.06
+    force_scale_m4: float = 0.06
+    force_scale_m3: float = 0.06
+    force_scale_m1: float = 0.06
+    force_scale_m2: float = 0.06
     action_threshold: float = 0.0
     action_norm: float = 1.0
     current_ref: float = 0.2
@@ -148,6 +148,15 @@ def params_from_dict(d: dict) -> Params:
 def load_params(path: str | Path = "params.yaml") -> Params:
     with open(path) as f:
         raw = yaml.safe_load(f) or {}
+    for old, new in ((16, 4), (17, 3), (18, 1), (19, 2)):
+        for prefix in ("anchor_x", "anchor_y", "force_scale"):
+            old_key = f"{prefix}_m{old}"
+            new_key = f"{prefix}_m{new}"
+            if old_key in raw:
+                if new_key in raw:
+                    raise ValueError(f"Both {old_key} and {new_key} are set")
+                offset = {"anchor_x": 0.0175, "anchor_y": 0.0375}.get(prefix, 0.0)
+                raw[new_key] = float(raw.pop(old_key)) + offset
     return params_from_dict(raw)
 
 

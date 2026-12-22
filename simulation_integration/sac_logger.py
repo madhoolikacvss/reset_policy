@@ -105,17 +105,14 @@ class SACLogger:
             # Observation (20 dims)
             "obs_cube_x_norm", "obs_cube_y_norm", "obs_cube_yaw_norm",
             "obs_goal_x_norm", "obs_goal_y_norm",
-            "obs_motor_16_pos_delta_norm", "obs_motor_17_pos_delta_norm",
-            "obs_motor_18_pos_delta_norm", "obs_motor_19_pos_delta_norm",
-            "obs_motor_16_current_norm", "obs_motor_17_current_norm",
-            "obs_motor_18_current_norm", "obs_motor_19_current_norm",
+            "obs_motor_1_pos_delta_norm", "obs_motor_2_pos_delta_norm", "obs_motor_3_pos_delta_norm", "obs_motor_4_pos_delta_norm",
+            "obs_motor_1_current_norm", "obs_motor_2_current_norm", "obs_motor_3_current_norm", "obs_motor_4_current_norm",
             "obs_horizontal_tension_norm", "obs_vertical_tension_norm",
             "obs_total_tension_norm",
-            "obs_motor_16_target_error_norm", "obs_motor_17_target_error_norm",
-            "obs_motor_18_target_error_norm", "obs_motor_19_target_error_norm",
+            "obs_motor_1_target_error_norm", "obs_motor_2_target_error_norm", "obs_motor_3_target_error_norm", "obs_motor_4_target_error_norm",
             # Actions
-            "action_m16", "action_m17", "action_m18", "action_m19",
-            "executed_m16", "executed_m17", "executed_m18", "executed_m19",
+            "action_m1", "action_m2", "action_m3", "action_m4",
+            "executed_m1", "executed_m2", "executed_m3", "executed_m4",
             # Diagnostics
             "action_modified",
             "safety_reason",

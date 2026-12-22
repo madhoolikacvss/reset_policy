@@ -47,8 +47,8 @@ class BoardProjector:
         self.size = tuple(view["size_wh"])
         self.height_m = float(calibration["marker_height_m"])
         self.fit_xy = np.asarray(view["fit_xy_m"], dtype=np.float64)
-        self.check_xy = np.asarray(view["check_xy_m"], dtype=np.float64)
-        self.check_uv = np.asarray(view["check_uv"], dtype=np.float64)
+        self.check_xy = np.asarray(view["check_xy_m"], dtype=np.float64).reshape(-1, 2)
+        self.check_uv = np.asarray(view["check_uv"], dtype=np.float64).reshape(-1, 2)
         fit_uv = np.asarray(view["fit_uv"], dtype=np.float64)
         storage = cv2.FileStorage(str(intrinsics_path), cv2.FILE_STORAGE_READ)
         try:
@@ -61,7 +61,10 @@ class BoardProjector:
         self.homography, _ = cv2.findHomography(self._undistort(fit_uv), self.fit_xy)
         if self.homography is None or not np.isfinite(self.homography).all():
             raise ValueError("Invalid board homography")
-        self.check_errors_m = np.linalg.norm(self.project(self.check_uv) - self.check_xy, axis=1)
+        self.check_errors_m = (
+            np.linalg.norm(self.project(self.check_uv) - self.check_xy, axis=1)
+            if len(self.check_uv) else np.empty(0)
+        )
         # Allow edge targets to extend beyond the calibration point at their center.
         self.roi = np.zeros(self.size[::-1], dtype=np.uint8)
         hull = cv2.convexHull(fit_uv.astype(np.int32))

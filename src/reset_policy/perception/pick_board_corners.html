@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Board corner picker</title>
+<style>
+body { font: 16px system-ui, sans-serif; margin: 24px; background: #161a20; color: #f3f4f6; }
+.controls { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+canvas { display: block; max-width: 100%; height: auto; cursor: crosshair; }
+button { padding: .45em .8em; }
+</style>
+<h1>Board corner picker</h1>
+<div class="controls">
+  <label>Board image <input id="file" type="file" accept="image/*"></label>
+  <button id="undo" disabled>Undo</button>
+  <button id="save" disabled>Download corners.json</button>
+</div>
+<p id="status" aria-live="polite">Open board.png to begin.</p>
+<canvas id="board" hidden aria-label="Board image for selecting corners"></canvas>
+<script>
+const file = document.querySelector('#file');
+const canvas = document.querySelector('#board');
+const undo = document.querySelector('#undo');
+const save = document.querySelector('#save');
+const status = document.querySelector('#status');
+const ctx = canvas.getContext('2d');
+const labels = ['top-right (origin)', 'top-left', 'bottom-left', 'bottom-right'];
+const corners = [];
+let photo = null;
+
+function draw() {
+  ctx.drawImage(photo, 0, 0);
+  ctx.font = '18px system-ui';
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#ffff00';
+  ctx.fillStyle = '#ffff00';
+  corners.forEach(([x, y], index) => {
+    ctx.beginPath();
+    ctx.moveTo(x - 9, y);
+    ctx.lineTo(x + 9, y);
+    ctx.moveTo(x, y - 9);
+    ctx.lineTo(x, y + 9);
+    ctx.stroke();
+    ctx.fillText(String(index + 1), x + 10, y - 8);
+  });
+  undo.disabled = corners.length === 0;
+  save.disabled = corners.length !== 4;
+  status.textContent = save.disabled
+    ? `Click the physical ${labels[corners.length]} corner. Use the rig’s board orientation even if the image is rotated.`
+    : 'All four corners selected. Download corners.json.';
+}
+
+file.addEventListener('change', () => {
+  if (!file.files.length) return;
+  const url = URL.createObjectURL(file.files[0]);
+  const image = new Image();
+  image.onload = () => {
+    URL.revokeObjectURL(url);
+    photo = image;
+    corners.length = 0;
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    canvas.hidden = false;
+    draw();
+  };
+  image.onerror = () => {
+    URL.revokeObjectURL(url);
+    status.textContent = 'Could not open that image.';
+  };
+  image.src = url;
+});
+canvas.addEventListener('click', event => {
+  if (!photo || corners.length === 4) return;
+  const rect = canvas.getBoundingClientRect();
+  const u = Math.min(canvas.width - 1, Math.floor((event.clientX - rect.left) * canvas.width / rect.width));
+  const v = Math.min(canvas.height - 1, Math.floor((event.clientY - rect.top) * canvas.height / rect.height));
+  corners.push([u, v]);
+  draw();
+});
+undo.addEventListener('click', () => { corners.pop(); draw(); });
+save.addEventListener('click', () => {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(corners, null, 2) + '\n'], {type: 'application/json'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'corners.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+</script>
+</html>
