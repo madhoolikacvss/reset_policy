@@ -1,22 +1,27 @@
-"""Stateful online adapter for the existing simulator, with no hardware imports."""
+"""XL330 training environment plus a historical V4 comparison adapter; no hardware I/O."""
 import numpy as np
 import mujoco
+from motor_dynamics import XL330Adapter, normalize, BOARD_LOW, BOARD_HIGH
 from config import SIMULATOR, GOAL_LOW, GOAL_HIGH, TrainingConfig
 
 from v4_noelastic_unchanged import sim_core as core
 from v4_noelastic_unchanged.params import load_params
 
 def normalize_goal(raw):
-    return core.raw_to_norm(*np.asarray(raw)).astype(np.float32)
+    return normalize(raw)
 
 def distance_reward(achieved, desired, cfg):
     distance = float(np.linalg.norm(np.asarray(achieved) - np.asarray(desired)))
-    success = distance < cfg.success_threshold
+    success = distance <= cfg.success_threshold
     # A successful transition ends the episode with zero reward.
     return (0.0 if success else -float(np.log1p(cfg.distance_scale * distance))), success
 
 class SimulatorAdapter:
-    """Same MuJoCo substep sequence as sim_core._simulate_force, kept alive per episode."""
+    """Historical V4 playback only; ResetPolicyEnv uses XL330Adapter instead.
+
+    Preserves V4's freely paying-out idle cables for old comparisons. Do not use
+    this adapter to represent torque-enabled mode-4 holding during training.
+    """
     def __init__(self, params_path=None):
         self.p = load_params(params_path or SIMULATOR / 'params.yaml')
         if self.p.force_mode == 'current':
@@ -72,7 +77,8 @@ class SimulatorAdapter:
 class ResetPolicyEnv:
     def __init__(self, cfg=None, params_path=None):
         self.cfg = cfg or TrainingConfig()
-        self.sim = SimulatorAdapter(params_path)
+        self.sim = XL330Adapter(params_path or SIMULATOR / "params.yaml",
+                                self.cfg.legacy_anchor_order, self.cfg.dynamics)
         self.rng = np.random.default_rng(self.cfg.seed)
 
     def observation(self):
@@ -84,11 +90,20 @@ class ResetPolicyEnv:
         options = options or {}
         # Sample x and y independently, uniformly over the full board each episode.
         self.goal_position = (np.asarray(options['goal'], dtype=float) if 'goal' in options
-                              else self.rng.uniform(GOAL_LOW, GOAL_HIGH))
+                              else self.rng.uniform(BOARD_LOW+self.cfg.dynamics.clearance_m,
+                                                    BOARD_HIGH-self.cfg.dynamics.clearance_m))
         # Independent interior starts; no logged trajectories or future observations.
-        self.sim.reset(options.get('start_norm', self.rng.uniform(0.15, 0.85, 2)))
+        if self.goal_position.shape != (2,) or not np.isfinite(self.goal_position).all() or np.any(
+                (self.goal_position < BOARD_LOW+self.cfg.dynamics.clearance_m) |
+                (self.goal_position > BOARD_HIGH-self.cfg.dynamics.clearance_m)):
+            raise ValueError('Goal must lie inside the control area')
+        start = options.get('start_norm')
+        if start is None:
+            start = normalize_goal(self.rng.uniform(BOARD_LOW+self.cfg.dynamics.clearance_m,
+                                                   BOARD_HIGH-self.cfg.dynamics.clearance_m))
+        self.sim.reset(start, self.rng)
         self.step_count = 0
-        return self.observation(), {'goal_position': self.goal_position.copy()}
+        return self.observation(), {'goal_position': self.goal_position.copy(), 'physics': self.sim.episode_physics}
 
     def step(self, action):
         action = np.asarray(action, dtype=np.float32)
@@ -96,14 +111,22 @@ class ResetPolicyEnv:
             raise ValueError('Expected four finite actions in [-1, 1].')
         position, hit = self.sim.step(action)
         self.step_count += 1
-        raw = np.array([core.B.x_min, core.B.y_min]) + position * np.array([2*core.HALF_X, 2*core.HALF_Y])
+        raw = self.sim.position_raw
         reward, success = distance_reward(raw, self.goal_position, self.cfg)
-        truncated = self.step_count >= self.cfg.max_steps and not success
+        success = success and not hit
+        truncated = (self.step_count >= self.cfg.max_steps or hit) and not success
         info = dict(cube_position=raw, goal_position=self.goal_position.copy(),
                     distance_to_goal=float(np.linalg.norm(raw-self.goal_position)),
                     goal_reached=success, total_reward=reward,
-                    distance_reward=reward, executed_actions=action.copy(),
+                    distance_reward=reward, executed_actions=self.sim.encoder_delta / self.cfg.dynamics.max_step_ticks,
                     current_change_penalty=0., hardware_error_penalty=0., tension_penalty=0.,
                     safety_filtering_penalty=0., action_modified=False, hardware_error=False,
-                    off_board=hit, termination_reason='goal_reached' if success else 'max_steps' if truncated else '')
+                    encoder_delta=self.sim.encoder_delta.copy(),
+                    motor_position_ticks=self.sim.spools.position.copy(),
+                    motor_target_ticks=self.sim.spools.target.copy(),
+                    cable_length_m=self.sim.spools.lengths.copy(),
+                    cable_slack_m=self.sim.spools.slack(self.sim.geometry()[0]),
+                    cable_tension_n=self.sim.spools.tension.copy(),
+                    cable_axial_stress_pa=self.sim.spools.axial_stress_pa.copy(),
+                    off_board=hit, termination_reason='goal_reached' if success else 'control_boundary' if hit else 'max_steps' if truncated else '')
         return self.observation(), reward, success, truncated, info

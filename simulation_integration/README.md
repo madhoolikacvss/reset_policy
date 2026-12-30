@@ -1,26 +1,28 @@
-# Simulation integration
+# MuJoCo apparatus scene
 
-This directory contains the SAC training integration and its own
-`v4_noelastic_unchanged` simulator. It does not need the sibling
-`reset_policy_simulation` directory, its virtual environment, or its data.
+Open `rgbd_captures/preview/scene.xml` in MuJoCo. Keep the three STL files in
+this directory and the plywood texture beside the XML. The scene is a static
+visualization. The XL330 simulation in `environment.py` and `motor_dynamics.py`
+runs separately and supplies the measured anchor positions for the scene.
 
-The local simulator contains the required `sim_core.py`, `params.py`, and
-`params.yaml` copied from that version. Physics and parameter values are
-preserved; the core uses a package-relative parameter import. Other simulator
-versions, rendering utilities, recorded data, and generated videos are not needed.
-Training records hashes and copies parameters from this local simulator.
+## Rebuild the scene and camera views
 
-The cable starts with slack; winding takes up slack and a taut cable transmits
-the available motor pull. There is no elastic extension or spring energy.
-The `string_stiffness` parameter is retained for schema compatibility but unused.
+From this directory, use the reset Python environment with the packages in
+`requirements.txt`. The renderer defaults to OSMesa on Linux.
 
-From this directory, with Python 3.10+ (for example the `reset` conda environment):
-
-```powershell
-python -m pip install -r requirements.txt
-python -B -m unittest discover -s . -p 'test_*.py' -v
-python -B main_sac.py --episodes 50
+```sh
+(cd rgbd_captures/preview && python -B build.py)
+python -B -m unittest test_motor_dynamics
 ```
 
-Runs are saved under `runs/`. The legacy `original_hashes.json` file is a
-historical inventory only; no runtime code reads it.
+The builder uses `reference.png` to regenerate `plywood.png`, the scene XML,
+and seven preview images including `overhead.png` and `overview.png`.
+The raw RealSense recordings are not required.
+
+## Geometry
+
+The board origin is the top-right corner. X decreases downward and Y decreases
+leftward. The renderer swaps the centered axes for a landscape overhead view.
+The measured anchor parameters and geometry helpers in
+`v4_noelastic_unchanged/` are required by the XL330 adapter.
+The motor case, pedestal, cable routing and mount angles are visual estimates.
