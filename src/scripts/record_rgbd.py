@@ -12,7 +12,10 @@ import pyrealsense2 as rs
 
 
 SERIAL = "243623021110"
-DEFAULT_DIR = Path(__file__).resolve().parents[2] / "simulation_integration" / "rgbd_captures"
+SCRIPT_DIR = Path(__file__).resolve().parent
+DEFAULT_DIR = (SCRIPT_DIR.parent.parent / "simulation_integration" / "rgbd_captures"
+               if SCRIPT_DIR.name == "scripts" and SCRIPT_DIR.parent.name == "src"
+               else Path.cwd() / "rgbd_captures")
 GIB = 1024**3
 
 
@@ -36,22 +39,68 @@ def calibration(profile):
                                     translation_m=list(transform.translation)))
 
 
+def list_devices(context):
+    serials = []
+    for device in context.query_devices():
+        def info(key):
+            return device.get_info(key) if device.supports(key) else "unknown"
+
+        serial = info(rs.camera_info.serial_number)
+        serials.append(serial)
+        print(f"{info(rs.camera_info.name)} | serial {serial} | "
+              f"USB {info(rs.camera_info.usb_type_descriptor)}", flush=True)
+    if not serials:
+        print("RealSense SDK detected no devices. Check the USB data cable, port "
+              "and camera access in Windows settings.")
+    return serials
+
+
+def select_config(pipe, serial):
+    # Keep both streams and explicit device selection even on lower bandwidth links.
+    for width, height, dw, dh, fps in (
+        (1280, 720, 848, 480, 15),
+        (1280, 720, 640, 480, 15),
+        (640, 480, 640, 480, 15),
+        (640, 480, 640, 480, 30),
+        (0, 0, 0, 0, 0),
+    ):
+        config = rs.config()
+        config.enable_device(serial)
+        config.enable_stream(rs.stream.color, width, height, rs.format.bgr8, fps)
+        config.enable_stream(rs.stream.depth, dw, dh, rs.format.z16, fps)
+        try:
+            profile = config.resolve(pipe)
+        except RuntimeError as exc:
+            last_error = str(exc)
+            continue
+        for stream in (rs.stream.color, rs.stream.depth):
+            video = profile.get_stream(stream).as_video_stream_profile()
+            print(f"{stream}: {video.width()}x{video.height()} at {video.fps()} fps")
+        return config
+    raise RuntimeError(f"Camera {serial} was detected, but RGB-D setup failed: "
+                       f"{last_error}. Close other camera apps and try a direct USB 3 port.")
+
+
 def capture(args, bag):
     if args.preview:
         import cv2
         import numpy as np
 
-    config = rs.config()
-    config.enable_device(SERIAL)
-    config.enable_stream(rs.stream.color, 1280, 720, rs.format.bgr8, 15)
-    config.enable_stream(rs.stream.depth, 848, 480, rs.format.z16, 15)
-    pipe = rs.pipeline()
-    if not config.can_resolve(pipe):
-        raise RuntimeError(f"Cannot open {SERIAL} with the requested RGB-D profiles. "
-                           "Check USB connection, camera permissions and other camera apps.")
+    context = rs.context()
+    if args.serial not in list_devices(context):
+        raise RuntimeError(f"Requested serial {args.serial} was not detected. "
+                           "Use --list-devices to check the connected camera.")
+    pipe = rs.pipeline(context)
+    config = select_config(pipe, args.serial)
     bag.parent.mkdir(parents=True, exist_ok=False)
     config.enable_record_to_file(str(bag))
-    profile = pipe.start(config)
+    try:
+        profile = pipe.start(config)
+    except RuntimeError as exc:
+        if not any(bag.parent.iterdir()):
+            bag.parent.rmdir()
+        raise RuntimeError(f"Camera detected and profiles resolved, but streaming "
+                           f"failed to start: {exc}") from exc
     pairs = 0
     try:
         data = calibration(profile)
@@ -113,12 +162,19 @@ def check_playback(bag):
 
 def main():
     parser = argparse.ArgumentParser(description=f"Record color and raw depth from {SERIAL}.")
-    parser.add_argument("name", help="Unique recording name, with or without .bag")
+    parser.add_argument("name", nargs="?", help="Unique recording name, with or without .bag")
+    parser.add_argument("--list-devices", action="store_true", help="List cameras and exit")
+    parser.add_argument("--serial", default=SERIAL, help=f"Camera serial (default {SERIAL})")
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_DIR,
                         help=f"Parent folder (default {DEFAULT_DIR})")
     parser.add_argument("--duration", type=float, help="Seconds to record (default until Ctrl+C)")
     parser.add_argument("--preview", action="store_true", help="Show live color and depth. Q stops.")
     args = parser.parse_args()
+    if args.list_devices:
+        list_devices(rs.context())
+        return
+    if not args.name:
+        parser.error("Provide a recording name or use --list-devices")
     name = args.name.strip().removesuffix(".bag").strip()
     if not name or name in (".", "..") or Path(name).name != name:
         parser.error("Use a recording name without directories. Set --output-dir separately.")
